@@ -26,6 +26,7 @@ INIT.listen(m => {
   if (m && m.type === 'full') post({ type: 'full', snap: snapshot(true) });
   if (m && m.type === 'save') save();
   if (m && m.type === 'saveFailed') saveFailed();
+  if (m && m.type === 'live') post({ type: 'liveResult', id: m.id, result: liveConfig(m.cfg || {}) });
 });`;
 
 let engine = src.replace(/^#!.*\n/, '').replace(/\/\/ @node-begin[\s\S]*?\/\/ @node-end/, () => BROWSER_PLATFORM);
@@ -99,6 +100,7 @@ const BOOT = `
   if (String(env.FRESH) === '1') { try { const u = new URL(location.href); for (const k of [...u.searchParams.keys()]) if (k.toUpperCase() === 'FRESH') u.searchParams.delete(k); history.replaceState(null, '', u.pathname + u.search + u.hash); } catch {} }
 
   const subs = []; let last = null, resetting = false, wantFull = false, toEngine = () => {}, started = false;
+  const livePending = new Map(); let liveSeq = 0; // live-tier controls: the dashboard sends {type:'live', id, cfg}; the engine answers {type:'liveResult', id, result}
   function onMsg(m) {
     if (!m) return;
     if (m.type === 'snapshot') { last = m.snap; for (const f of subs) f(m.snap); }
@@ -108,6 +110,7 @@ const BOOT = `
       catch (e) { banner('Could not save progress in this browser (' + e.message + '). Saving a lighter copy with less history; agents and positions are kept.'); toEngine({ type: 'saveFailed' }); }
     }
     else if (m.type === 'full' && wantFull) { wantFull = false; download(m.snap); }
+    else if (m.type === 'liveResult') { const done = livePending.get(m.id); if (done) { livePending.delete(m.id); done(m.result); } }
   }
   function startInPage() {
     let listener = null;
@@ -137,6 +140,12 @@ const BOOT = `
   } else start();
 
   window.__ARENA_SUBSCRIBE__ = fn => { subs.push(fn); if (last) fn(last); };
+  window.__ARENA_LIVE__ = cfg => new Promise(resolve => {
+    const id = 'live' + (++liveSeq);
+    const timer = setTimeout(() => { livePending.delete(id); resolve({ ok: false, error: 'The engine did not answer. It may not be running in this tab.' }); }, 5000);
+    livePending.set(id, r => { clearTimeout(timer); resolve(r); if (r && r.ok) toEngine({ type: 'save' }); });
+    toEngine({ type: 'live', id, cfg });
+  });
 
   function download(snap) {
     const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');

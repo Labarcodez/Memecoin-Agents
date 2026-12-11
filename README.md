@@ -135,6 +135,20 @@ automatically); Tatum's public gateway allows only 5 calls a minute, too few for
 - Polling sees only one state per tick, so moves inside a tick are invisible.
 - Paper results overstate what a live bot would earn.
 
+## Live tier (tier 3): shadow mode only
+
+The live tier is a separate section with its own agents, ledger, balance, trade tape and graveyard. Nothing in it is added to the paper totals, and paper money is never called "live".
+
+**It never sends a real order.** There is no signing code, no key handling and no "armed" mode (the engine refuses it). The only thing it can do with a wallet is read the balance of a PUBLIC address (`getBalance`). Anything that is not a 32 to 44 character base58 address is refused, not stored and not logged. Never paste a private key or seed phrase anywhere.
+
+- **Balance.** Live balance = pool + live agents' equity. The balance comes from the wallet address (read-only) or from a manual shadow number. Deposits and withdrawals are detected and counted as flows, not profit; sizes follow the balance up and down.
+- **Who gets in.** A frozen copy of a tier-2 paper agent passes the gate only with at least 30 trades at tier 2, positive realized profit, a positive robust score and a t-statistic of at least 1.28 on its per-trade returns. A retired twin is not redeployed for 24 hours.
+- **Sizing.** Each slot gets (balance - reserve) x 80% / 3 agents. An order is at most 4% of the balance and 0.5 SOL; everything open is at most 60% of the balance.
+- **Breakers.** 20% down from peak: sell everything and halt (manual resume). 8% down in 24 h: no new entries for 24 h. 50% of the last orders failed: 15-minute halt. A live agent that loses 25% of its allocation, or has 10 live trades with a loss, is retired. All percentages follow the balance, including deposits and withdrawals.
+- **Settings** are in the Live tier box on the dashboard (Off or Shadow, public address, manual balance, stop and sell everything, resume, reset). Switching between wallet and manual needs a ledger reset.
+- Reading a wallet balance counts against the RPC budget (`RPC_BUDGET_HOUR`).
+- Honest note: on paper data the strategies had no reliable edge (profit factor about 0.47), so the gate may rarely or never open. That is the gate working.
+
 ## Record, replay and research (Node only)
 Recording the live market lets the real engine code (entries, fills, fees, self-learning, evolution) run over the same hour as often as you like, in seconds. Paper only; nothing here sends a transaction.
 - **Record:** `RECORD=rec/run.ndjson.gz RUN_MIN=60 FRESH=1 node arena.mjs` writes what the engine's token map held at every tick, plus the fee market and the engine's own random draws, as gzipped NDJSON (about 2 MB an hour). It adds a few shadow polls of recently dropped coins, about 15% more RPC calls. `record-next.sh` starts a second recording after the first finishes.

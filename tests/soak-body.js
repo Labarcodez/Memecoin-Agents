@@ -95,7 +95,30 @@ const _promote = promote; promote = function (a) { const c = a.cost || {}; SH.ca
 const _kill = kill; kill = function (a, cause) { const r = _kill.apply(this, arguments); SH.dead++; SH.pnl += lifePnl(a); SH.cap += a.capital; SH.crowns += a.crowns; for (const [k, v] of Object.entries(a.cost || {})) SH.cost[k] = (SH.cost[k] || 0) + v; return r; };
 const _cp = closePosition; closePosition = function (a, p) { SH.failClosed.set(a.id, (SH.failClosed.get(a.id) || 0) + (p.failCost || 0)); return _cp.apply(this, arguments); };
 const fin = x => Number.isFinite(x);
+function checkLive(tag) {
+  const ids = new Set(agents.map(a => a.id)); let sumPnl = 0;
+  for (const a of liveAgents) {
+    const c = a.cost || {}; let basis = 0, openAcct = 0; for (const p of a.positions.values()) { basis += p.solIn + (p.txIn ?? 0) + (p.rent || 0); openAcct += p.acct || 0; }
+    const lhs = a.cash + basis, rhs = a.capital + a.realized - openAcct - ((c.failed || 0) - (SH.failClosed.get(a.id) || 0));
+    if (Math.abs(lhs - rhs) > 1e-7 + 1e-12 * Math.abs(lhs)) bad('live-cash-identity', `${tag} ${a.name}: ${lhs} vs ${rhs}`);
+    if (!a.live || a.tier !== 3 || ids.has(a.id) || agents.includes(a)) bad('live-separation', `${tag} ${a.name}`);
+    for (const k of ['cash', 'capital', 'eq', 'realized', 'peakEq', 'maxDD']) if (!fin(a[k])) bad('live-nan', `${tag} ${a.name}.${k}`);
+    if (a.cash < -1e-9 || a.capital <= 0) bad('live-negative', `${tag} ${a.name} cash ${a.cash} capital ${a.capital}`);
+    if (JSON.stringify(a.genes) !== JSON.stringify(a.genes)) bad('live-genes', a.name);
+    sumPnl += equity(a) - a.capital;
+  }
+  if (L.pool < -1e-9) bad('live-pool-negative', `${tag}: ${L.pool}`);
+  if (L.startBank != null) {
+    if (Math.abs(livePnl() - (sumPnl + L.deadPnl)) > 1e-6) bad('live-pnl-identity', `${tag}: ${livePnl()} vs ${sumPnl + L.deadPnl}`);
+    if (liveExposure() > CFG.LIVE_MAX_EXPOSURE * liveBank() * 1.02 + 0.05) bad('live-exposure', `${tag}: ${liveExposure()} vs cap ${CFG.LIVE_MAX_EXPOSURE * liveBank()}`);
+    if (L.halt && L.halt.hard && liveAgents.some(a => a.positions.size)) bad('live-halt-open', tag);
+  }
+  if (liveAgents.length > CFG.LIVE_MAX_AGENTS) bad('live-slots', `${tag}: ${liveAgents.length}`);
+  for (const t of L.trades.slice(-50)) if (trades.includes(t)) bad('live-tape-shared', tag);
+  SH.liveN = Math.max(SH.liveN || 0, liveAgents.length); SH.liveDeployed = Math.max(SH.liveDeployed || 0, L.seq); SH.liveHalts = (SH.liveHalts || 0) + (L.halt && L.halt.at === SH.lastHaltAt ? 0 : (L.halt ? 1 : 0)); SH.lastHaltAt = L.halt ? L.halt.at : SH.lastHaltAt;
+}
 function checkAgents(tag) {
+  checkLive(tag);
   let capAlive = 0, crownsAlive = 0;
   for (const a of agents) {
     const c = a.cost || {}, tol = 1e-7;
@@ -137,6 +160,7 @@ function checkSnapshot(tag) {
 // ---------- save/load round trip at an arbitrary moment
 const RT = { n: 0, withPending: 0, withPositions: 0, withMigrating: 0, withTest: 0, withWatch: 0, withCooldown: 0, droppedPending: 0 };
 const sig = (lv = 0) => { const [, , nG, nJ, nB] = SAVE_LEVELS[lv]; return JSON.stringify({
+  live: [L.mode, L.pool, L.flows, L.startBank, L.deadPnl, L.seq, liveAgents.map(a => [a.name, a.cash, a.capital, a.realized, a.closed, [...a.positions.keys()]])],
   a: agents.map(a => [a.name, a.tier, a.banked, a.base, a.career && a.career.length, a.cash, a.capital, a.realized, a.fees, a.closed, a.wins, a.eq, a.crowns, a.idleEvals, a.cost, a.genes, [...a.positions.values()].map(p => [p.mint, p.solIn, p.tokens, p.rent, p.txIn, p.failCost, p.openedAt]), a.learn.test && a.learn.test.label, a.learn.kept, a.learn.reverted, a.lessons.length, Math.min(a.journal.length, nJ), Math.min(a.book.length, nB), a.book.slice(-nB).filter(r => r.watchUntil).length > 0]),
   d: deadAgg, seq, evalCount, tok: [...tokens.values()].filter(t => t.migrating && agents.some(a => a.positions.has(t.mint))).map(t => t.mint).sort(), gy: Math.min(graveyard.length, nG),
 }); };
@@ -161,6 +185,9 @@ const fileChars = () => { try { return __fs.statSync(CFG.STATE_FILE).size; } cat
 const hrs = [], tickMs = [], memo = []; const t00 = Date.now(); const wall0 = process.hrtime.bigint();
 const sleeps = SK.sleeps.map(([h, d]) => ({ at: h * 3600, dur: d * 3600, done: false })), throttles = SK.throttle.map(([h, d]) => ({ from: h * 3600, to: (h + d) * 3600 }));
 const wakeLog = [];
+// live tier (shadow): relaxed gate so the synthetic market exercises deployment, scaling, breakers and retirement; random deposits and withdrawals
+const LIVE_ON = process.env.SOAK_LIVE !== '0'; let nextFlow = 3600;
+if (LIVE_ON) { CFG.LIVE_GATE_TRADES = 8; CFG.LIVE_GATE_T = 0; liveConfig({ mode: 'shadow', manual: 10 }); }
 let simS = 0, nextRt = R() * SK.rtMin * 120, tickN = 0, saveLevelMax = 0, maxSaveChars = 0, maxSnap = { chars: 0 }, errs = 0, nextHour = 3600;
 const hourStats = []; let tickBuf = [];
 const pct = (xs, q) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(q * s.length))] : 0; };
@@ -192,6 +219,7 @@ while (simS < total) {
   }
   await advance(dt); simS += dt; tickN++;
   if (tickN % 3 === 0 || dt > 10) checkAgents(`t${tickN}`);
+  if (LIVE_ON && simS >= nextFlow) { nextFlow = simS + 3600 * (1 + 3 * R()); liveConfig({ manual: Math.max(2, +(L.manual + (R() - 0.45) * 8).toFixed(3)) }); }
   if (simS >= nextRt) { roundTrip(); nextRt = simS + (0.3 + 1.4 * R()) * SK.rtMin * 60; checkAgents('after-roundtrip'); }
   if (stats.saveLevel > saveLevelMax) saveLevelMax = stats.saveLevel; if (fileChars() > maxSaveChars) maxSaveChars = fileChars();
   if (tickN % 600 === 0) { const sn = checkSnapshot(`t${tickN}`); if (sn.chars > maxSnap.chars) maxSnap = sn; }
@@ -209,6 +237,7 @@ const first6 = hourStats[5] || hourStats[0] || {}, last = hourStats[hourStats.le
 const report = { config: SK, wallSeconds: +wall.toFixed(1), simHours: SK.hours, ticksRun: stats.ticks, tickErrorsRpc: errs, rpc: { calls: rpcCalls, failed: rpcFailed }, badAccountsSkipped: stats.badAccounts || 0, faultsInjected: faults,
   violations: viol, firstExamples: first, worldSummary: wsum, roundTrips: RT, wakeLog, saveLevelMax, maxSaveChars, maxSnapshot: maxSnap, finalSnapshot: finalSnap,
   tickMs: { p50: Math.max(...hourStats.map(h => h.tickP50)), worstP99: Math.max(...hourStats.map(h => h.tickP99)), max: Math.max(...hourStats.map(h => h.tickMax)) }, peakHeapMB: Math.max(...hourStats.map(h => h.heapMB)), firstSixHours: first6, finalHour: last, hourly: hourStats,
+  live: { enabled: LIVE_ON, deployedEver: L.seq, maxAgentsAtOnce: SH.liveN || 0, haltsSeen: SH.liveHalts || 0, bank: +liveBank().toFixed(4), pnl: +livePnl().toFixed(4), flows: +L.flows.toFixed(3), retired: L.graveyard.length, trades: L.trades.length, halt: L.halt && L.halt.why },
   population: { alive: agents.length, born: seq.id, dead: SH.dead, openPositions: agents.reduce((s, a) => s + a.positions.size, 0), closedAlive: agents.reduce((s, a) => s + a.closed, 0), deadClosed: deadAgg.closed, pnl: +(agents.reduce((s, a) => s + a.eq - a.capital + (a.banked || 0), 0) + SH.pnl).toFixed(3) } };
 if (SK.out) __fs.writeFileSync(SK.out, JSON.stringify(report, null, 1));
 if (process.env.SOAK_SNAP) __fs.writeFileSync(process.env.SOAK_SNAP, JSON.stringify(snapshot(true))); // a full dashboard snapshot, for rendering the page

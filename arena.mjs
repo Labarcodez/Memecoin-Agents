@@ -60,6 +60,22 @@ const CFG = {
   REWARD_SOL: num('REWARD_SOL', 2),
   MIN_TRADES_TO_JUDGE: num('MIN_TRADES_TO_JUDGE', 3),
   SKIP_MAYHEM: num('SKIP_MAYHEM', 1) !== 0, // never open a position in a pump.fun mayhem-mode coin (set SKIP_MAYHEM=0 to trade them again); an open position can still be sold
+  // ---- LIVE TIER (tier 3). Shadow only in this build: no real order is ever sent. Every limit below is a hard cap, not a suggestion.
+  LIVE_GATE_TRADES: num('LIVE_GATE_TRADES', 30), // a tier-2 agent needs this many trades at tier 2 before it can be copied into the live tier
+  LIVE_GATE_T: num('LIVE_GATE_T', 1.28), // ...and a t-statistic of its per-trade returns at least this high (about 90% one-sided), still ahead without its best trade
+  LIVE_MAX_AGENTS: num('LIVE_MAX_AGENTS', 3), // live slots; each gets an equal share of the allocatable balance
+  LIVE_SHADOW_SOL: num('LIVE_SHADOW_SOL', 10), // starting balance of a manual (no wallet address) shadow ledger
+  LIVE_RESERVE_SOL: num('LIVE_RESERVE_SOL', 0.05), // never allocated: keeps fees and account rent payable
+  LIVE_ALLOC_FRAC: num('LIVE_ALLOC_FRAC', 0.8), // share of (balance - reserve) handed to agents; the rest stays in the wallet
+  LIVE_MAX_TRADE_PCT: num('LIVE_MAX_TRADE_PCT', 0.04), // one order may use at most this share of the live balance...
+  LIVE_MAX_TRADE_SOL: num('LIVE_MAX_TRADE_SOL', 0.5), // ...and never more than this many SOL
+  LIVE_MAX_EXPOSURE: num('LIVE_MAX_EXPOSURE', 0.6), // all open live positions together, as a share of the live balance
+  LIVE_AGENT_KILL: num('LIVE_AGENT_KILL', 0.25), // a live agent that loses this much of its allocation is retired at once
+  LIVE_REVIEW_TRADES: num('LIVE_REVIEW_TRADES', 10), // after this many live trades an agent with negative live P&L is retired
+  LIVE_DAY_LOSS: num('LIVE_DAY_LOSS', 0.08), // lose this share of the balance within 24 h and new entries stop until the day is over
+  LIVE_MAX_DD: num('LIVE_MAX_DD', 0.2), // lose this share from the peak: everything is sold and the tier stays halted until you resume it
+  LIVE_FAIL_RATE: num('LIVE_FAIL_RATE', 0.5), // half of the last 20 orders failing halts entries for 15 minutes
+  LIVE_BAL_MS: num('LIVE_BAL_MS', 30000), // how often the wallet's on-chain balance is read (read-only)
   UNTESTED_TARGET: num('UNTESTED_TARGET', 15), // the ladder's bottom rung: every squad always holds this many untested agents; each one that moves up or is shut down is replaced at once
   TIER2_TRADES: num('TIER2_TRADES', 12), // second exam: closed trades before a tier-1 agent is judged for tier 2
   SQUAD_MAX: num('SQUAD_MAX', 60), // living agents per squad on all rungs together: the refill stops here
@@ -327,7 +343,7 @@ function ingestPool(p, source) {
 }
 function switchToAmm(t, pool, created) {
   // PumpSwap starts from fixed reserves whether or not we bought on the curve, so our own SOL no longer sits in the pool.
-  for (const a of agents) { // a buy queued on the curve is cancelled: its price check does not carry over to the pool. Sells go on without one.
+  for (const a of allAgents()) { // a buy queued on the curve is cancelled: its price check does not carry over to the pool. Sells go on without one.
     const p = a.positions.get(t.mint); if (p) p.netIn = 0;
     a.pending = a.pending.filter(o => !(o.mint === t.mint && o.side === 'BUY'));
     for (const o of a.pending) if (o.mint === t.mint) o.snap = null;
@@ -744,7 +760,7 @@ function postMortem(a, p, t, reason, pnl) {
     next: reason === 'terminated' ? '' : `No change from one trade; it goes into the next review${left ? ` (in ${left} trade${left > 1 ? 's' : ''})` : ''}.` });
 }
 function watchExits() {
-  for (const a of agents) {
+  for (const a of allAgents()) {
     if (!a.alive) continue;
     for (const r of a.book) {
       if (!r.watchUntil) continue;
@@ -966,6 +982,7 @@ function exitReason(a, p) {
   return null;
 }
 function recordTrade(a, side, t, sol, amount, reason, pnl, ret, x) {
+  if (a.live) { liveNote(side); L.trades.push({ t: now(), agent: a.name, squad: a.squad, side, sym: t?.sym || '?', mint: t?.mint || '', sol: r4(sol), mcap: t ? Math.round(t.mcap * 10) / 10 : 0, venue: t?.venue || '', reason, pnl: pnl === undefined ? undefined : r4(pnl), ret: ret === undefined ? undefined : r4(ret), ...x }); if (L.trades.length > 1000) L.trades.shift(); return; } // live trades have their own tape
   trades.push({ t: now(), agent: a.name, squad: a.squad, side, sym: t?.sym || '?', mint: t?.mint || '', sol: r4(sol), mcap: t ? Math.round(t.mcap * 10) / 10 : 0, venue: t?.venue || '', reason, pnl: pnl === undefined ? undefined : r4(pnl), ret: ret === undefined ? undefined : r4(ret), ...x });
   if (trades.length > 5000) trades.shift();
 }
@@ -980,9 +997,11 @@ function riskGovernor(a) {
 function tryBuy(a, o) {
   const t = tokens.get(o.mint), c = ensureCost(a), w = a.learn.w;
   if (!priced(t) || a.positions.has(o.mint) || a.positions.size >= a.genes.maxOpen) return 'done';
+  if (a.live && !liveEntryOpen()) return 'done'; // halted or switched off since the order was queued
   const fees = txFees(a, t.venue), rent = CFG.ATA_RENT;
   const acct0 = a.accts && a.accts[t.venue] ? 0 : CFG.ACCT_RENT; // the first buy per program also pays for the account: size must leave room for it
   let size = Math.min(equity(a) * a.genes.sizePct * riskGovernor(a), a.cash - fees.total - rent - acct0);
+  if (a.live) size = Math.min(size, liveTradeCap(), liveRoom()); // scaled to the live balance: a percentage of it, an absolute cap, and a cap on everything open
   if (size < CFG.MIN_ORDER_SOL) return 'done';
   if (!lands(a)) {
     if (++o.tries >= CFG.ORDER_TTL) { c.expired++; w.expired++; return 'done'; }
@@ -1047,6 +1066,8 @@ function trySell(a, o, force = false) {
 }
 // proceeds = SOL back in the wallet (rent refund included)
 function closePosition(a, p, t, reason, proceeds, sellFees, x) {
+  // A near-worthless exit can net less than the sell fees: a wallet cannot pay more than it holds, so an agent with no spare cash pays only what is left (cash never goes below zero).
+  if (proceeds < 0) proceeds = Math.max(proceeds, -Math.max(0, a.cash));
   a.cash += proceeds;
   const pnl = proceeds - (p.rent || 0) - (p.solIn + (p.txIn ?? 0.0015)) - (p.failCost || 0) - (p.acct || 0);
   const was = a.closed, prevBest = bestOf(a); // before this trade is counted
@@ -1067,7 +1088,7 @@ const fillSell = (a, o, force = false) => trySell(a, o, force) === 'done';
 
 function decide() {
   const pool = [...tokens.values()].filter(t => priced(t) && !(CFG.SKIP_MAYHEM && t.mayhem)); // mayhem-mode coins are never bought
-  for (const a of agents) {
+  for (const a of allAgents()) {
     if (!a.alive) continue;
     for (const p of a.positions.values()) {
       if (a.pending.some(o => o.mint === p.mint)) continue;
@@ -1075,7 +1096,7 @@ function decide() {
       if (r) { const t = tokens.get(p.mint); a.pending.push({ side: 'SELL', mint: p.mint, reason: r, snap: priced(t) ? snapOf(t) : null, tries: 0 }); }
     }
     const openSlots = a.genes.maxOpen - a.positions.size - a.pending.filter(o => o.side === 'BUY').length;
-    if (openSlots <= 0 || a.cash < CFG.MIN_ORDER_SOL + 0.01 || examDue(a)) continue; // an agent whose exam is due opens nothing new: it settles its trades, then sits the exam
+    if (openSlots <= 0 || a.cash < CFG.MIN_ORDER_SOL + 0.01 || examDue(a) || (a.live && !liveEntryOpen())) continue; // an agent whose exam is due opens nothing new: it settles its trades, then sits the exam
     let best = null, bestMom = -Infinity;
     for (const t of pool) {
       if (a.positions.has(t.mint) || a.pending.some(o => o.mint === t.mint) || now() - (a.cooldown.get(t.mint) || 0) < 15 * 60e3) continue;
@@ -1087,7 +1108,7 @@ function decide() {
   }
 }
 function executePending() {
-  for (const a of agents) {
+  for (const a of allAgents()) {
     if (!a.alive || !a.pending.length) continue;
     const keep = [];
     for (const o of a.pending) if ((o.side === 'BUY' ? tryBuy(a, o) : trySell(a, o)) === 'wait') keep.push(o);
@@ -1209,10 +1230,226 @@ function riskCheck() {
   }
 }
 
+
+// ================================================================ LIVE TIER (tier 3), SHADOW MODE
+// The live tier is kept completely apart from the paper arena: its own agents, ledger, balance, graveyard, trade tape and save section.
+// Nothing in the paper totals, ranks, exams or evaluations ever includes it, and it never includes them.
+//  * A live agent is a COPY of a tier-2 agent that earned it (CFG.LIVE_GATE_*). Its genome is frozen: no self-edits, no breeding. The paper agent keeps testing.
+//  * The live ledger is one wallet: pool (SOL no agent holds) + the equity of the live agents. Allocations move SOL between the pool and the agents and never create or destroy any.
+//  * Position sizes scale with the live BALANCE: each agent gets an equal share of (balance - reserve) x LIVE_ALLOC_FRAC, and a single order is capped at a share of the balance and an absolute amount.
+//    A deposit or withdrawal (seen in the wallet's on-chain balance) is a flow: it changes the balance and the sizes, never the profit.
+//  * Mode 'shadow': orders are filled by the same paper fill model, against this ledger. The wallet address is PUBLIC and read-only (getBalance). 'armed' (real orders) does not exist here:
+//    sending one needs a signer, and a signer needs a key, which this program never asks for, stores or logs.
+let liveAgents = [];
+const allAgents = () => (liveAgents.length ? agents.concat(liveAgents) : agents);
+const liveBlank = () => ({ mode: 'off', wallet: '', manual: CFG.LIVE_SHADOW_SOL, startBank: null, flows: 0, ref: null, pool: 0, real: null, realAt: 0, realErr: '', halt: null, peakAdj: null, dayAt: now(), dayAdj0: null, fails: [], deployAt: 0, seq: 0, deadPnl: 0, retired: {}, graveyard: [], trades: [], hist: [] });
+let L = liveBlank();
+const liveLog = (type, agent, text) => log(type, 'LIVE', agent, '[live] ' + text);
+const WALLET_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/; // a Solana PUBLIC address; anything else (a secret key, a seed phrase, a JSON key file) is refused unread
+const liveBank = () => L.pool + liveAgents.reduce((s, a) => s + (a.alive ? equity(a) : 0), 0);
+const livePnl = () => (L.startBank == null ? 0 : liveBank() - L.startBank - L.flows);
+const liveSource = () => (L.wallet ? L.real : L.manual);
+const liveWithdrawalPending = () => { const s = liveSource(); return s != null && L.ref != null && s < L.ref - 1e-9; }; // the wallet holds less than the ledger has booked: the agents still hold money that is gone
+const liveEntryOpen = () => L.mode === 'shadow' && L.startBank != null && !L.halt && !liveWithdrawalPending() && liveBank() - CFG.LIVE_RESERVE_SOL >= 4 * CFG.MIN_ORDER_SOL;
+const liveTradeCap = () => Math.max(0, Math.min(CFG.LIVE_MAX_TRADE_SOL, CFG.LIVE_MAX_TRADE_PCT * liveBank()));
+const liveExposure = () => liveAgents.reduce((s, a) => s + [...a.positions.values()].reduce((x, p) => x + p.solIn, 0), 0);
+const liveRoom = () => Math.max(0, CFG.LIVE_MAX_EXPOSURE * liveBank() - liveExposure());
+const liveNote = side => { L.fails.push(side === 'FAIL' ? 1 : 0); if (L.fails.length > 20) L.fails.shift(); };
+const liveSlotShare = () => Math.max(0, (liveBank() - CFG.LIVE_RESERVE_SOL) * CFG.LIVE_ALLOC_FRAC / CFG.LIVE_MAX_AGENTS);
+function liveTStat(a) { // t-statistic of the per-trade returns at the agent's current tier (its book holds the last 60 trades)
+  const n = tierClosed(a); if (!(n >= 5)) return null; // slice(-0) would be the WHOLE book: a freshly promoted agent must not be judged on its old tier
+  const xs = (a.book || []).slice(-Math.min(n, 60)).map(r => r.ret).filter(Number.isFinite);
+  if (xs.length < 5) return null;
+  const m = xs.reduce((s, x) => s + x, 0) / xs.length, v = xs.reduce((s, x) => s + (x - m) ** 2, 0) / (xs.length - 1);
+  return v > 0 ? m / Math.sqrt(v / xs.length) : (m > 0 ? 99 : 0);
+}
+function liveGate(a) { // why a tier-2 agent can or cannot be copied into the live tier: [ok, reason]
+  const n = tierClosed(a), t = liveTStat(a), rb = robustScore(a);
+  if (n < CFG.LIVE_GATE_TRADES) return [false, `${n} of ${CFG.LIVE_GATE_TRADES} trades at tier 2`];
+  if (!(tierRealized(a) > 0 && a.eq > a.capital)) return [false, 'not ahead of its account'];
+  if (!((rb ?? -1) > 0)) return [false, 'ahead only because of its best trade'];
+  if (t === null || t < CFG.LIVE_GATE_T) return [false, `t-statistic ${t === null ? 'n/a' : t.toFixed(2)} below ${CFG.LIVE_GATE_T}`];
+  return [true, `t-statistic ${t.toFixed(2)} over ${n} trades`];
+}
+function liveFund(a, delta) { // move SOL between the pool and an agent; the balance is unchanged
+  if (delta > 0) { const d = Math.min(delta, Math.max(0, L.pool - CFG.LIVE_RESERVE_SOL)); if (d <= 0) return 0; L.pool -= d; a.cash += d; a.capital += d; a.peakEq += d; return d; }
+  const d = Math.min(-delta, Math.max(0, a.cash - 0.0005), Math.max(0, a.capital - 0.02)); if (d <= 0) return 0;
+  a.cash -= d; a.capital -= d; a.peakEq = Math.max(a.eq - d, a.peakEq - d, 0); L.pool += d; return -d;
+}
+function liveAllocate() { // keep each live agent's account in step with the balance (hysteresis: only moves when it is 10% off)
+  if (L.startBank == null || L.mode === 'off') return;
+  const target = liveSlotShare();
+  for (const a of liveAgents) {
+    const diff = target - a.capital;
+    if (Math.abs(diff) > 0.1 * Math.max(target, 0.05)) liveFund(a, diff);
+    a.eq = equity(a);
+  }
+}
+function liveSyncSource() { // the balance source (wallet reading or manual number) is the truth about deposits and withdrawals
+  const v = liveSource();
+  if (v == null || !Number.isFinite(v)) return;
+  if (L.startBank == null) { L.startBank = v; L.pool = v; L.ref = v; L.peakAdj = v; L.dayAdj0 = v; L.dayAt = now(); liveLog('info', null, `ledger opened with ${v.toFixed(4)} SOL (${L.wallet ? 'wallet balance' : 'manual shadow balance'}; shadow: no real order is sent)`); return; }
+  if (v === L.ref) return;
+  let flow = v - L.ref;
+  if (flow < 0 && L.pool + flow < 0) { // more than the pool holds: take the rest back from the agents' idle cash; what cannot be covered yet stays owed (ref moves only by what was applied) and entries stay shut
+    let need = -flow - L.pool;
+    for (const a of liveAgents) { if (need <= 1e-12) break; need += liveFund(a, -need); }
+    flow = -Math.min(-flow, Math.max(0, L.pool));
+    if (flow === 0) return;
+  }
+  const full = flow === v - L.ref; L.pool += flow; L.flows += flow; L.ref = full ? v : L.ref + flow;
+  liveLog('info', null, `${flow >= 0 ? 'deposit' : 'withdrawal'} of ${Math.abs(flow).toFixed(4)} SOL seen: balance and position sizes follow, profit does not`);
+}
+async function liveReadBalance() {
+  const w = L.wallet;
+  try { const r = await rpc(pickRpc(), 'getBalance', [w, { commitment: 'confirmed' }]); if (!Number.isFinite(r?.value)) throw new Error('no balance in the reply'); if (w !== L.wallet) return; /* the address changed while the read was in flight: its answer is for another wallet */ L.real = r.value / 1e9; L.realErr = ''; }
+  catch (e) { if (w === L.wallet) L.realErr = String(e.message || e).slice(0, 120); }
+}
+function liveHalt(why, hard, until = 0) {
+  if (L.halt && (L.halt.hard || !hard)) return; // never downgrade; a hard stop upgrades a timed one (and sells what the timed one left open)
+  L.halt = { why, at: now(), hard: !!hard, until: hard ? 0 : until };
+  for (const a of liveAgents) a.pending = a.pending.filter(o => o.side !== 'BUY');
+  if (hard) for (const a of liveAgents) for (const p of [...a.positions.values()]) fillSell(a, { mint: p.mint, reason: 'live halt' }, true);
+  liveLog('kill', null, `HALTED${hard ? ' (everything sold)' : ''}: ${why}`);
+}
+function liveBreakers() {
+  if (L.startBank == null || L.mode === 'off') return;
+  const adj = liveBank() - L.flows;
+  L.peakAdj = Math.max(L.peakAdj ?? adj, adj);
+  if (now() - L.dayAt >= 24 * 3600e3) { L.dayAt = now(); L.dayAdj0 = adj; }
+  L.dayAdj0 ??= adj;
+  if (L.halt?.until && now() >= L.halt.until) { liveLog('info', null, `halt over: ${L.halt.why}`); L.halt = null; L.fails = []; }
+  if (L.halt?.hard) return;
+  // Losses are measured against the balance the peak (or the day's start) would be today, i.e. with every deposit and withdrawal since then added: a 2 SOL loss is 2% of a 100 SOL wallet and 20% of a 10 SOL one.
+  const peakBase = (L.peakAdj ?? 0) + L.flows, dayBase = (L.dayAdj0 ?? 0) + L.flows;
+  if (peakBase > 0 && (L.peakAdj - adj) / peakBase >= CFG.LIVE_MAX_DD) return liveHalt(`down ${(((L.peakAdj - adj) / peakBase) * 100).toFixed(1)}% from its peak (limit ${(CFG.LIVE_MAX_DD * 100).toFixed(0)}%)`, true); // also while a timed halt is on: its open positions must still be sold
+  if (L.halt) return;
+  if (dayBase > 0 && (L.dayAdj0 - adj) / dayBase >= CFG.LIVE_DAY_LOSS) return liveHalt(`down ${(((L.dayAdj0 - adj) / dayBase) * 100).toFixed(1)}% in 24 h (limit ${(CFG.LIVE_DAY_LOSS * 100).toFixed(0)}%): no new entries until the day is over`, false, L.dayAt + 24 * 3600e3);
+  if (L.fails.length >= 10 && L.fails.reduce((s, x) => s + x, 0) / L.fails.length >= CFG.LIVE_FAIL_RATE) liveHalt(`${Math.round(L.fails.reduce((s, x) => s + x, 0))} of the last ${L.fails.length} orders failed: no new entries for 15 minutes`, false, now() + 15 * 60e3);
+}
+function liveRetire(a, cause) {
+  for (const p of [...a.positions.values()]) fillSell(a, { mint: p.mint, reason: 'live retire' }, true);
+  a.eq = equity(a); a.alive = false; a.diedAt = now(); a.cause = cause; a.pending = [];
+  const pnl = a.eq - a.capital; L.deadPnl += pnl; L.pool += a.eq; a.cash = 0;
+  jot(a, 'note', `Retired from the live tier: ${cause}. Live P&L ${pnl >= 0 ? '+' : ''}${pnl.toFixed(4)} SOL over ${a.closed} live trades.`);
+  const g = summary(a, false, 0); g.pnl = r4(pnl); L.graveyard.push(g); if (L.graveyard.length > 100) L.graveyard.shift();
+  if (a.twin != null) L.retired[a.twin] = now();
+  liveAgents = liveAgents.filter(x => x !== a);
+  liveLog('kill', a.name, `retired: ${cause} (live P&L ${pnl.toFixed(4)} SOL, ${a.closed} trades)`);
+}
+function liveRisk() {
+  for (const a of [...liveAgents]) {
+    if (!a.alive) continue;
+    a.eq = equity(a); a.peakEq = Math.max(a.peakEq, a.eq); a.maxDD = Math.max(a.maxDD, a.peakEq > 0 ? 1 - a.eq / a.peakEq : 0);
+    if (L.mode === 'off') liveRetire(a, 'live tier switched off');
+    else if (a.eq <= a.capital * (1 - CFG.LIVE_AGENT_KILL)) liveRetire(a, `lost ${(CFG.LIVE_AGENT_KILL * 100).toFixed(0)}% of its live allocation`);
+    else if (a.closed >= CFG.LIVE_REVIEW_TRADES && a.realized < 0 && a.eq < a.capital) liveRetire(a, `not earning live: ${a.realized.toFixed(3)} SOL after ${a.closed} live trades`);
+  }
+}
+function liveDeploy() { // copy the best qualified tier-2 agent into a free live slot
+  if (!liveEntryOpen() || liveAgents.length >= CFG.LIVE_MAX_AGENTS) return;
+  const taken = new Set(liveAgents.map(a => a.twin));
+  for (const [k, t] of Object.entries(L.retired)) if (!(now() - t <= 24 * 3600e3)) delete L.retired[k]; // the 24 h cool-off is over: forget it (the save does not grow)
+  const cands = agents.filter(a => a.alive && tierOf(a) === 2 && !taken.has(a.id) && now() - (L.retired[a.id] || 0) > 24 * 3600e3 && liveGate(a)[0])
+    .sort((x, y) => (liveTStat(y) ?? 0) - (liveTStat(x) ?? 0));
+  if (!cands.length) return;
+  const src = cands[0], share = liveSlotShare();
+  if (share < 4 * CFG.MIN_ORDER_SOL) return; // the balance is too small to give an agent a workable account
+  const take = Math.min(share, Math.max(0, L.pool - CFG.LIVE_RESERVE_SOL)); if (take < share * 0.5) return;
+  const id = 1e6 + ++L.seq;
+  const a = { id, name: `LV-${src.name}`, squad: src.squad, gen: src.gen, parents: [src.name], style: 'Live copy', genes: { ...src.genes }, live: true, frozen: true, twin: src.id,
+    capital: take, cash: take, positions: new Map(), pending: [], cooldown: new Map(), closed: 0, wins: 0, losses: 0, realized: 0, fees: 0, crowns: 0, peakEq: take, maxDD: 0,
+    tier: 3, base: { closed: 0, wins: 0, losses: 0, realized: 0, fees: 0 }, banked: 0, career: [], bornAt: now(), tradesWindow: 0, idleEvals: 0, eqHist: [[now(), take]], alive: true, eq: take };
+  L.pool -= take; ensureLearn(a); ensureCost(a);
+  a.lessons = (src.lessons || []).map(x => ({ ...x }));
+  const [, why] = liveGate(src);
+  jot(a, 'note', `Deployed to the live tier as a frozen copy of ${src.name} (${why}). My genome never changes here. Allocation ${take.toFixed(3)} SOL, scaled with the live balance. Shadow mode: no real order is sent. Limits: ${(CFG.LIVE_AGENT_KILL * 100).toFixed(0)}% loss retires me; the tier halts at ${(CFG.LIVE_MAX_DD * 100).toFixed(0)}% drawdown.`);
+  liveAgents.push(a);
+  liveLog('spawn', a.name, `deployed as a copy of ${src.name} with ${take.toFixed(3)} SOL (${why})`);
+}
+let lastLiveSample = 0;
+function liveTick() {
+  if (L.mode === 'off' && !liveAgents.length) return;
+  if (L.mode !== 'off') {
+    if (L.wallet && now() - L.realAt > CFG.LIVE_BAL_MS) { L.realAt = now(); liveReadBalance(); }
+    liveSyncSource();
+  }
+  liveRisk(); liveBreakers(); liveAllocate();
+  if (L.mode !== 'off' && now() - L.deployAt > 30e3) { L.deployAt = now(); liveDeploy(); }
+  if (now() - lastLiveSample >= 15e3) { lastLiveSample = now(); for (const a of liveAgents) { a.eqHist.push([now(), r4(a.eq)]); if (a.eqHist.length > 720) a.eqHist.shift(); } L.hist.push([now(), r4(liveBank())]); if (L.hist.length > 1500) L.hist.shift(); }
+}
+// The only way in from the dashboard. Returns { ok } or { ok: false, error }. A refused address is never stored or logged.
+function liveConfig(m = {}) {
+  if (!m || typeof m !== 'object') return { ok: false, error: 'Bad request.' };
+  if (m.mode === 'armed') return { ok: false, error: 'Real orders are not available in this build. The live tier runs in shadow mode only: it needs a signing key to send anything, and this program never asks for, stores or logs one.' };
+  let w, v; // validate everything first: a refused message changes nothing
+  if (m.wallet !== undefined) {
+    w = String(m.wallet ?? '').trim();
+    if (w !== '' && !WALLET_RE.test(w)) return { ok: false, error: 'That is not a Solana public address, so it was refused and not stored. Paste only the public address (32 to 44 letters and digits). Never paste a private key or seed phrase anywhere.' };
+    if (L.startBank != null && !!w !== !!L.wallet) return { ok: false, error: 'Reset the live ledger first (Live tier, Reset) before switching between a wallet address and a manual balance.' };
+  }
+  if (m.manual !== undefined) {
+    v = Number(m.manual);
+    if (!(v >= 0 && v <= 1e6)) return { ok: false, error: 'The manual shadow balance must be a number of SOL from 0 to 1,000,000.' };
+  }
+  if (m.mode !== undefined && m.mode !== 'off' && m.mode !== 'shadow') return { ok: false, error: 'Mode must be off or shadow.' };
+  if (w !== undefined && w !== L.wallet) { L.wallet = w; L.real = null; L.realAt = 0; L.realErr = ''; }
+  if (v !== undefined) L.manual = v;
+  if (m.mode !== undefined && m.mode !== L.mode) { L.mode = m.mode; liveLog('info', null, m.mode === 'off' ? 'live tier switched off: live agents are retired and their SOL returns to the ledger' : 'live tier switched to SHADOW: no real order is ever sent'); }
+  if (m.op === 'halt') liveHalt('stopped by you', true);
+  if (m.op === 'resume' && L.halt) { L.halt = null; L.fails = []; L.peakAdj = liveBank() - L.flows; L.dayAt = now(); L.dayAdj0 = L.peakAdj; liveLog('info', null, 'halt cleared by you; the drawdown peak restarts from here'); }
+  if (m.op === 'reset') {
+    for (const a of [...liveAgents]) liveRetire(a, 'live ledger reset by you');
+    const keep = { mode: L.mode, wallet: L.wallet, manual: L.manual }; L = { ...liveBlank(), ...keep }; liveLog('info', null, 'live ledger reset');
+  }
+  return { ok: true };
+}
+function liveSave(level = 0) {
+  const nT = level >= 3 ? 0 : 300, nG = level >= 3 ? 10 : 60, last = (xs, n) => (n ? xs.slice(-n) : []);
+  return { ...L, hist: last(L.hist, level >= 2 ? 100 : 800), graveyard: last(L.graveyard, nG), trades: last(L.trades, nT),
+    agents: liveAgents.map(a => ({ ...a, journal: last(a.journal, 60), book: last(a.book, 40), eqHist: last(a.eqHist, 120), positions: [...a.positions.values()], cooldown: [...a.cooldown.entries()] })) };
+}
+function liveLoad(d) { // a damaged live section must never take the paper arena down with it: it is dropped, the tier starts empty and OFF
+  try { liveLoadRaw(d); } catch (e) { L = liveBlank(); liveAgents = []; stats.lastError = 'live section of the save was damaged and was dropped: ' + String(e.message).slice(0, 100); log('info', null, null, '[live] the live section of the save was damaged and was dropped; the live tier starts empty and OFF'); }
+}
+function liveLoadRaw(d) {
+  L = liveBlank(); liveAgents = [];
+  if (!d || typeof d !== 'object') return;
+  const n0 = (x, def) => (Number.isFinite(x) ? x : def);
+  L = { ...L, mode: d.mode === 'shadow' ? 'shadow' : 'off', wallet: WALLET_RE.test(d.wallet || '') ? d.wallet : '', manual: n0(d.manual, CFG.LIVE_SHADOW_SOL), startBank: Number.isFinite(d.startBank) ? d.startBank : null,
+    flows: n0(d.flows, 0), ref: Number.isFinite(d.ref) ? d.ref : null, pool: n0(d.pool, 0), real: Number.isFinite(d.real) ? d.real : null, halt: d.halt && typeof d.halt === 'object' ? d.halt : null,
+    peakAdj: Number.isFinite(d.peakAdj) ? d.peakAdj : null, dayAt: n0(d.dayAt, now()), dayAdj0: Number.isFinite(d.dayAdj0) ? d.dayAdj0 : null, fails: Array.isArray(d.fails) ? d.fails.slice(-20) : [],
+    seq: n0(d.seq, 0), deadPnl: n0(d.deadPnl, 0), retired: d.retired && typeof d.retired === 'object' ? d.retired : {}, graveyard: Array.isArray(d.graveyard) ? d.graveyard : [], trades: Array.isArray(d.trades) ? d.trades : [], hist: Array.isArray(d.hist) ? d.hist : [] };
+  liveAgents = (Array.isArray(d.agents) ? d.agents : []).map(a => ({ ...a, live: true, tier: 3, positions: new Map((a.positions || []).map(p => [p.mint, p])), cooldown: new Map(a.cooldown || []), pending: [] }));
+  for (const a of liveAgents) {
+    for (const k of ['cash', 'capital', 'eq', 'peakEq']) if (!Number.isFinite(a[k])) a[k] = k === 'cash' ? 0 : a.capital > 0 ? a.capital : 0.02;
+    for (const k of ['realized', 'fees', 'maxDD', 'closed', 'wins', 'losses']) if (!Number.isFinite(a[k])) a[k] = 0;
+    for (const k of ['journal', 'book', 'lessons', 'eqHist']) if (!Array.isArray(a[k])) a[k] = k === 'eqHist' ? [[now(), a.eq]] : [];
+    if (a.alive === false) a.alive = true; a.pending = []; // a saved live agent is alive: a retired one is removed from the list, never saved
+    for (const [m, p] of [...a.positions]) if (!(p.solIn > 0 && p.tokens > 0)) a.positions.delete(m);
+    fixGenes(a.genes, a.squad); ensureCost(a); ensureLearn(a);
+  }
+}
+function liveSnapshot() {
+  const bank = liveBank(), held = liveAgents.reduce((s, a) => s + a.eq, 0);
+  const cands = agents.filter(a => a.alive && tierOf(a) === 2).map(a => { const [ok, why] = liveGate(a); return { name: a.name, squad: a.squad, tierClosed: tierClosed(a), t: liveTStat(a) === null ? null : r4(liveTStat(a)), ok, why, taken: liveAgents.some(x => x.twin === a.id) }; }).sort((x, y) => y.tierClosed - x.tierClosed).slice(0, 8);
+  return {
+    mode: L.mode, executor: { name: 'shadow', sends: false }, armedAvailable: false,
+    banner: L.mode === 'off' ? 'OFF' : 'SHADOW: simulated fills on a separate ledger. No real order is sent.',
+    source: L.wallet ? 'wallet' : 'manual', wallet: L.wallet, manual: L.manual, real: L.real, realAt: L.realAt, realErr: L.realErr,
+    started: L.startBank != null, startBank: L.startBank == null ? null : r4(L.startBank), flows: r4(L.flows), bank: r4(bank), pnl: r4(livePnl()), pool: r4(L.pool), inAgents: r4(held), reserve: CFG.LIVE_RESERVE_SOL,
+    allocated: r4(liveAgents.reduce((s, a) => s + a.capital, 0)), slotShare: r4(liveSlotShare()), tradeCap: r4(liveTradeCap()), exposure: r4(liveExposure()), exposureCap: r4(CFG.LIVE_MAX_EXPOSURE * bank),
+    entryOpen: liveEntryOpen(), halt: L.halt, fails: L.fails.reduce((s, x) => s + x, 0), failsOf: L.fails.length, deadPnl: r4(L.deadPnl),
+    drawdown: (L.peakAdj ?? 0) + L.flows > 0 ? r4(Math.max(0, (L.peakAdj - (bank - L.flows)) / (L.peakAdj + L.flows))) : 0, dayPnl: L.dayAdj0 == null ? 0 : r4(bank - L.flows - L.dayAdj0),
+    limits: { gateTrades: CFG.LIVE_GATE_TRADES, gateT: CFG.LIVE_GATE_T, maxAgents: CFG.LIVE_MAX_AGENTS, maxTradePct: CFG.LIVE_MAX_TRADE_PCT, maxTradeSol: CFG.LIVE_MAX_TRADE_SOL, maxExposure: CFG.LIVE_MAX_EXPOSURE, agentKill: CFG.LIVE_AGENT_KILL, dayLoss: CFG.LIVE_DAY_LOSS, maxDD: CFG.LIVE_MAX_DD, allocFrac: CFG.LIVE_ALLOC_FRAC },
+    agents: liveAgents.map(a => summary(a, true, 25)), candidates: cands, graveyard: L.graveyard.slice(-30), trades: L.trades.slice(-120), hist: L.hist.slice(-600),
+  };
+}
+
 // ---------------------------------------------------------------- housekeeping
 function prune() {
   const held = new Set();
-  for (const a of agents) { for (const m of a.positions.keys()) held.add(m); for (const o of a.pending) held.add(o.mint); for (const r of a.book || []) if (r.watchUntil) held.add(r.mint); }
+  for (const a of allAgents()) { for (const m of a.positions.keys()) held.add(m); for (const o of a.pending) held.add(o.mint); for (const r of a.book || []) if (r.watchUntil) held.add(r.mint); }
   const drop = (t, why) => { tokens.delete(t.mint); dropped.set(t.mint, { at: now(), ath: t.ath, venue: t.venue }); dropStats[why] = (dropStats[why] || 0) + 1; };
   for (const t of [...tokens.values()]) {
     if (held.has(t.mint)) continue;
@@ -1234,7 +1471,7 @@ function prune() {
     for (const [t] of victims) { if (total <= CFG.MAX_TRACKED) break; total -= cost(t); drop(t, 'capacity'); }
   }
   for (const [m, d] of dropped) if (now() - (d.at ?? d) > 3 * 3600e3) dropped.delete(m);
-  for (const a of agents) for (const [m, ts] of a.cooldown) if (now() - ts > 15 * 60e3 && !held.has(m)) a.cooldown.delete(m); // expired: nothing left to remember
+  for (const a of allAgents()) for (const [m, ts] of a.cooldown) if (now() - ts > 15 * 60e3 && !held.has(m)) a.cooldown.delete(m); // expired: nothing left to remember
 }
 function sampleHistories() {
   for (const a of agents) { a.eqHist.push([now(), r4(a.eq)]); if (a.eqHist.length > 720) a.eqHist.shift(); }
@@ -1270,7 +1507,7 @@ function summary(a, withHist = true, journalN = 25, withBook = false) {
 function tokenBoard(n = 24) {
   const held = new Map(), buying = new Map();
   const add = (m, mint, name) => { if (!m.has(mint)) m.set(mint, []); m.get(mint).push(name); };
-  for (const a of agents) {
+  for (const a of allAgents()) {
     if (!a.alive) continue;
     for (const mint of a.positions.keys()) add(held, mint, a.name);
     for (const o of a.pending) if (o.side === 'BUY') add(buying, o.mint, a.name);
@@ -1304,6 +1541,7 @@ function snapshot(full = false) {
     squads: SQUADS, genes: GENES,
     agents: live.map(a => summary(a, true, full ? 150 : 25, full)), dead: deadAgg, graveyard: full ? graveyard : graveyard.slice(-120), trades: full ? trades : trades.slice(-300), events: events.slice(-250), totalHist, browser: IN_BROWSER,
     squadHist, board: tokenBoard(),
+    live: liveSnapshot(), // the live tier is reported on its own: nothing above includes it
   };
 }
 
@@ -1318,11 +1556,12 @@ let saveLevel = 0;
 function buildSave(level) {
   const [nT, nE, nG, nJ, nB, nH, nTH] = SAVE_LEVELS[level], last = (xs, n) => (n ? xs.slice(-n) : []);
   const watched = new Set(); // a token being followed after an exit is saved too, so the watch can finish after a reload
-  for (const a of agents) { for (const o of a.pending) watched.add(o.mint); for (const r of a.book || []) if (r.watchUntil) watched.add(r.mint); }
+  for (const a of allAgents()) { for (const o of a.pending) watched.add(o.mint); for (const r of a.book || []) if (r.watchUntil) watched.add(r.mint); }
   return {
     v: 1, savedAt: now(), startedAt, seq, evalCount, lastEvalAt, graveyard: last(graveyard, nG), deadAgg, trades: last(trades, nT), events: last(events, nE), totalHist: last(totalHist, nTH), squadHist: last(squadHist, nTH),
     agents: agents.map(a => ({ ...a, journal: last(a.journal, nJ), book: last(a.book, nB), eqHist: last(a.eqHist, nH), positions: [...a.positions.values()], cooldown: [...a.cooldown.entries()] })),
-    tokens: [...tokens.values()].filter(t => watched.has(t.mint) || agents.some(a => a.positions.has(t.mint))).map(t => ({ ...t, hist: t.hist.slice(-50), _f: undefined })),
+    live: liveSave(level),
+    tokens: [...tokens.values()].filter(t => watched.has(t.mint) || allAgents().some(a => a.positions.has(t.mint))).map(t => ({ ...t, hist: t.hist.slice(-50), _f: undefined })),
   };
 }
 function save() {
@@ -1358,6 +1597,7 @@ function load() {
       fixGenes(a.genes, a.squad);
     }
     seq.j ||= 0;
+    liveLoad(d.live);
     for (const a of agents) { a.genes.speed ??= 0.5; a.genes.slip ??= 0.15; ensureCost(a); ensureLearn(a); if (!a.journal.length) jot(a, 'note', `Journal started (this agent was already trading: ${a.closed} trades so far). Reviews begin after ${LEARN.REVIEW_EVERY} more.`); }
     for (const t of d.tokens) { tokens.set(t.mint, { ...t, updatedAt: 0, migrating: t.migrating, firstSeen: now() - 60e3 }); if (t.migrating) migrationQueue.set(t.mint, { since: now(), nextTry: 0 }); }
     if (d.savedAt && now() - d.savedAt > GAP_MS) pauseFor(now() - d.savedAt);
@@ -1377,7 +1617,7 @@ let lastSample = 0, lastSave = 0, lastTickAt = 0;
 const GAP_MS = num('GAP_MS', 90e3);
 function pauseFor(gap) {
   lastEvalAt += gap; lastSample += gap; stats.pauses = (stats.pauses || 0) + 1; stats.pausedMs = (stats.pausedMs || 0) + gap;
-  for (const a of agents) {
+  for (const a of allAgents()) {
     a.bornAt += gap; a.pending = [];
     for (const p of a.positions.values()) p.openedAt += gap;
     for (const [m, ts] of a.cooldown) a.cooldown.set(m, ts + gap);
@@ -1403,6 +1643,7 @@ async function tick() {
   riskCheck();
   learnTick();
   decide();
+  try { liveTick(); } catch (e) { stats.lastError = 'live: ' + e.message; try { liveHalt('internal error in the live tier: ' + String(e.message).slice(0, 80), true); } catch {} } // a fault in the live tier stops the live tier (entries off, positions sold), never the paper arena
   ladder();
   topUpUntested();
   if (now() - lastEvalAt >= CFG.EVAL_MIN * 60e3) evaluate();
@@ -1433,9 +1674,18 @@ function stop(why) {
 const dashboardPath = path.join(DIR, 'dashboard.html');
 const EMBEDDED_DASHBOARD = null; // filled in by build-single.mjs
 const server = http.createServer((req, res) => {
+  // Only this computer's own dashboard may talk to the engine: a web page on another site can POST to 127.0.0.1 without a preflight (a text/plain body), and DNS rebinding sends a foreign Host.
+  const isLocal = h => /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(h || '');
+  let fromLocal = true; if (req.headers.origin) { try { fromLocal = isLocal(new URL(req.headers.origin).host); } catch { fromLocal = false; } }
+  if (!isLocal(req.headers.host) || (req.method === 'POST' && !fromLocal)) { res.writeHead(403); return res.end('forbidden'); }
   if (req.url.startsWith('/debug')) {
     res.writeHead(200, { 'content-type': 'application/json' });
     return res.end(JSON.stringify({ dropStats, tokens: [...tokens.values()].map(t => ({ sym: t.sym, venue: t.venue, ageS: Math.round((now() - t.createdAt) / 1000), seenS: Math.round((now() - t.firstSeen) / 1000), mcap: Math.round(t.mcap), progress: t.progress, dead: t.dead, migrating: t.migrating, mayhem: !!t.mayhem, quietS: Math.round((now() - t.lastChange) / 1000), updated: t.updatedAt > 0, src: t.src })) }));
+  }
+  if (req.method === 'POST' && req.url === '/live') { // live-tier controls; the server only listens on 127.0.0.1
+    let body = ''; req.on('data', c => { body += c; if (body.length > 2000) req.destroy(); });
+    req.on('end', () => { let r; try { r = liveConfig(JSON.parse(body || '{}')); } catch { r = { ok: false, error: 'bad request' }; } res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(r)); });
+    return;
   }
   if (req.url.startsWith('/state')) {
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });

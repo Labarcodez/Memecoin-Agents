@@ -208,6 +208,72 @@ td.wrapcell{white-space:normal;min-width:200px}
 .fam{display:grid;gap:6px;font-size:12.5px}
 .fam .who{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}
 
+/* compact rows for very long tier lists */
+.vtools{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;margin:0 0 10px;font-size:12px;color:var(--mute)}
+.vtools[hidden]{display:none}
+.vtools .seg{display:inline-flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.vtools button{background:var(--panel);border:0;padding:3px 10px;font-size:12px;cursor:pointer}
+.vtools .seg button+button{border-left:1px solid var(--line)}
+.vtools button[aria-pressed="true"]{background:var(--panel2);color:var(--accent);font-weight:600}
+.vtools .more{border:1px solid var(--line);border-radius:6px}
+.agrid.compact{grid-template-columns:repeat(auto-fit,minmax(min(100%,500px),1fr));gap:6px 12px}
+.agrid.compact .agent{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 12px;padding:5px 10px}
+.agrid.compact .agent>.arow{flex:1 1 230px;min-width:0;flex-wrap:nowrap}
+.agrid.compact .aname{white-space:nowrap}
+.agrid.compact .badges{flex-wrap:nowrap;overflow:hidden;min-width:0}
+.agrid.compact .badges .tag:nth-child(n+3){display:none}
+.agrid.compact .meta{flex:0 1 auto}
+.agrid.compact .meta span:nth-child(n+3){display:none}
+.agrid.compact .spark,.agrid.compact .danger,.agrid.compact .fate,.agrid.compact .poss,.agrid.compact .learnline{display:none}
+
+/* live tier: its own colour (magenta), border and banner, so it cannot be mistaken for the paper arena */
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.livebox{--live:#e879f9;--c:var(--live);border:2px solid var(--live);border-radius:10px;background:linear-gradient(180deg,rgba(232,121,249,.07),transparent 140px),var(--bg);padding:14px;display:grid;grid-template-columns:minmax(0,1fr);gap:14px;min-width:0;box-shadow:0 0 0 4px rgba(232,121,249,.08)}
+.livebox[hidden]{display:none}
+.livebox h2{color:var(--ink);font-size:17px}.livebox h2 span{color:var(--live);font-weight:600;font-size:12.5px;margin-left:6px}
+.livebox h3{margin:0 0 8px;font-size:13px;font-weight:600;color:var(--live)}
+.live-top{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between}
+.live-banner{padding:6px 12px;border:1.5px solid var(--live);border-radius:4px;color:var(--live);font:600 12.5px/1.3 var(--mono);letter-spacing:.04em;background:repeating-linear-gradient(-45deg,rgba(232,121,249,.16) 0 6px,transparent 6px 12px)}
+.live-banner.off{color:var(--mute);border-color:var(--line2);background:none}
+.livebox .note{margin:0;max-width:96ch}
+.lhalt{padding:9px 12px;border-radius:6px;border:1px solid var(--line2);border-left:4px solid var(--up);background:var(--panel);font-size:13px}
+.lhalt.on{border-color:var(--down);border-left-color:var(--down);background:rgba(242,98,107,.08)}
+.lhalt.warn{border-left-color:var(--accent)}
+.lmoney{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:10px}
+.livebox .mcell{background:var(--panel);border-top-color:var(--live)}
+.livebox .mcell .mv small{font-size:12px}
+.lbar{height:5px;border-radius:3px;background:var(--line);position:relative;margin:2px 0 4px}
+.lbar i{display:block;height:100%;border-radius:3px;background:var(--live)}
+.lbar.risk i{background:linear-gradient(90deg,rgba(242,98,107,.45),var(--down))}
+.lchart{width:100%;height:96px;display:block;background:var(--panel);border:1px solid var(--line);border-radius:6px}
+.lctl{border:1px solid var(--line2);border-radius:8px;background:var(--panel);padding:12px;display:grid;gap:8px}
+.lctl h3{margin:0}
+.lfields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:8px 14px}
+.lfields>div{display:grid;gap:3px;min-width:0}
+.lctl label{font-size:12px;color:var(--mute)}
+.lctl input,.lctl select{font:12.5px var(--mono);color:var(--ink);background:var(--bg);border:1px solid var(--line2);border-radius:6px;padding:6px 8px;width:100%;min-width:0}
+.lctl input:focus-visible,.lctl select:focus-visible,.lctl button:focus-visible{outline:2px solid var(--live);outline-offset:2px}
+.lwarn{margin:0;padding:6px 10px;border-radius:6px;border:1px solid var(--live);color:var(--ink);background:rgba(232,121,249,.1);font-size:12.5px}
+.lwarn b{color:var(--live)}
+.lbtns{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.lbtns button{font:500 12.5px var(--display);color:var(--ink);background:var(--panel2);border:1px solid var(--line2);border-radius:6px;padding:6px 12px;cursor:pointer}
+.lbtns button:hover:not(:disabled){border-color:var(--mute)}
+.lbtns button:disabled{opacity:.45;cursor:not-allowed}
+.lbtns button[type=submit]{border-color:var(--live);color:var(--live)}
+.lbtns .lstop{border-color:var(--down);color:var(--down)}
+.lbtns [hidden]{display:none}
+#lvMsg{font-size:12.5px;flex:1 1 220px}#lvMsg.err{color:var(--down)}#lvMsg.ok{color:var(--up)}
+.lgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px;align-items:start}
+.lagent{border:1px solid var(--line);border-left:3px solid var(--live);border-radius:8px;background:var(--panel);padding:11px 14px 12px;display:grid;gap:6px;min-width:0}
+.lagent .aname{cursor:default}
+.lagent .tag.lv{border-color:var(--live);color:var(--live)}
+.lagent .lspark{width:100%;height:34px;display:block}
+.livebox .feed{max-height:340px}
+.livebox .feed div{grid-template-columns:62px 40px 1fr auto}
+.pbar{display:inline-block;width:60px;height:6px;border-radius:3px;background:var(--line);vertical-align:middle;margin-right:6px;overflow:hidden}.pbar i{display:block;height:100%;background:var(--live)}
+.pbar.ok i{background:var(--up)}
+@media (max-width:640px){.livebox{padding:10px}.live-banner{flex:1 1 100%}.vtools{gap:6px 8px}.agrid.compact{grid-template-columns:minmax(0,1fr)}}
+
 @media (max-width:640px){
   .top{padding:12px 14px}main{padding:12px 12px 32px;gap:14px}
   .dh h2{font-size:18px}
@@ -266,6 +332,40 @@ td.wrapcell{white-space:normal;min-width:200px}
     <h2 class="sect" id="hRest">Slipping: tier 1 or 2 but behind their capital, by squad</h2>
     <p class="note" id="standNote"></p>
     <div class="squads" id="squads"></div>
+  </section>
+
+  <section class="livebox" id="liveBox" aria-labelledby="hLive" hidden>
+    <div class="live-top">
+      <h2 id="hLive">Live tier <span>live balance, kept apart from the paper arena</span></h2>
+      <div class="live-banner" id="liveBanner" role="status"></div>
+    </div>
+    <p class="note" id="liveNote"></p>
+    <div class="lhalt" id="liveHalt" role="status"></div>
+    <div class="lmoney" id="liveMoney" aria-label="Live ledger"></div>
+    <section aria-labelledby="hLiveChart"><h3 id="hLiveChart">Live balance over time</h3><svg id="liveChart" class="lchart" role="img" aria-label="Live balance over time (not paper money)"></svg><p class="sub" id="liveChartNote"></p></section>
+    <form class="lctl" id="liveForm" novalidate aria-labelledby="hLctl">
+      <h3 id="hLctl">Live controls</h3>
+      <div class="lfields">
+        <div><label for="lvMode">Mode</label><select id="lvMode"><option value="off">Off</option><option value="shadow">Shadow (simulated fills)</option></select></div>
+        <div><label for="lvWallet">Public wallet address (optional)</label><input id="lvWallet" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="public address, read-only balance" aria-describedby="lvWarn"></div>
+        <div><label for="lvManual">Manual shadow balance (SOL)</label><input id="lvManual" type="number" min="0" max="1000000" step="any" inputmode="decimal" autocomplete="off" aria-describedby="lvManualHelp"></div>
+      </div>
+      <p class="lwarn" id="lvWarn"><b>Paste a PUBLIC address only. Never paste a private key or seed phrase.</b></p>
+      <p class="sub" id="lvManualHelp">The manual balance is used only when no wallet address is set. Once the ledger has started, changing it counts as a deposit or withdrawal. Switching between wallet and manual needs a ledger reset.</p>
+      <div class="lbtns">
+        <button type="submit" id="lvApply" aria-label="Apply live tier mode, wallet address and manual balance">Apply</button>
+        <button type="button" id="lvHalt" class="lstop" aria-label="Stop and sell everything in the live tier">Stop and sell everything</button>
+        <button type="button" id="lvResume" aria-label="Resume the halted live tier" hidden>Resume</button>
+        <button type="button" id="lvReset" aria-label="Reset the live ledger">Reset live ledger</button>
+        <span id="lvMsg" role="status" aria-live="polite"></span>
+      </div>
+    </form>
+    <section aria-labelledby="hLiveAg"><h3 id="hLiveAg">Live agents <span class="mute" id="liveAgN"></span></h3><div class="lgrid" id="liveAgents"></div></section>
+    <div class="two">
+      <section aria-labelledby="hLiveGate"><h3 id="hLiveGate">The gate: who can be copied into the live tier</h3><p class="note" id="liveGateNote"></p><div class="wrap"><table id="liveGate" aria-label="Paper agents and their progress toward the live gate"></table></div></section>
+      <section aria-labelledby="hLiveTape"><h3 id="hLiveTape">Live trade tape</h3><div class="feed" id="liveTape" tabindex="0" role="log" aria-label="Live trades, newest first"></div></section>
+    </div>
+    <section aria-labelledby="hLiveGrave"><h3 id="hLiveGrave">Live graveyard: retired live agents</h3><div class="wrap tall"><table id="liveGrave" aria-label="Retired live agents"></table></div></section>
   </section>
 
   <section class="card" aria-labelledby="hBoard">
@@ -602,9 +702,9 @@ function renderGroups(s,st){
   put($('untestedNote'),`The bottom rung: fewer than ${need} closed trades. At ${need} each agent takes the first exam: ahead of its capital moves it up to tier 1, anything else shuts it down. Either way a newcomer starts in the same squad, so every squad always holds ${C.UNTESTED_TARGET||15} untested agents (up to ${C.SQUAD_MAX} living agents per squad). Agents that are idle while squad-mates trade and not ahead of their capital are cut at the next evaluation.`);
   put($('standNote'),`The squad each agent belongs to still decides its fate: the number before the name is its place in the whole squad by score. At each ${term('evaluation',G.evaluation)} the squad leader earns +${C.REWARD_SOL} SOL and the last can be cut. Select an agent for its full record.`);
   renderMoney(s,st);
-  placeRows($('vet'),st.vet,s,st,true,`No agent has passed the second exam (${st.tier2} closed trades) yet.`);
-  placeRows($('proven'),st.proven,s,st,true,`No agent has passed the first exam (${need} closed trades, ahead of capital) and is still ahead.`);
-  placeRows($('untested'),st.untested,s,st,true,`Every living agent has finished its first exam.`);
+  placeRows($('vet'),viewList('vet',st.vet,$('vet')),s,st,true,`No agent has passed the second exam (${st.tier2} closed trades) yet.`);
+  placeRows($('proven'),viewList('proven',st.proven,$('proven')),s,st,true,`No agent has passed the first exam (${need} closed trades, ahead of capital) and is still ahead.`);
+  placeRows($('untested'),viewList('untested',st.untested,$('untested')),s,st,true,`Every living agent has finished its first exam.`);
   const host=$('squads');
   for(const [key,sq] of Object.entries(s.squads)){
     let lane=host.querySelector(`.lane[data-sq="${key}"]`);
@@ -859,6 +959,162 @@ function renderDrawer(s){
    `<div><b>Children</b> ${kids.length?`<div class="fam">${[...new Set(kids)].map(k=>`<div class="who">${fam(s,k)}</div>`).join('')}</div>`:'<span class="mute">none yet. Agents breed when they rank in the top two of their squad at a cut.</span>'}</div>`);
 }
 
+// ---- long tier lists: compact one-line rows, and a "show top N" cap (small lists keep the card layout)
+const VKEY='jarvis-arena-view-v1',VCAP={cards:24,compact:60},VAUTO=30;
+let VIEW={};try{VIEW=JSON.parse(localStorage.getItem(VKEY)||'{}')||{}}catch{}
+const vstate=k=>VIEW[k]||(VIEW[k]={});
+const vmode=(k,n)=>vstate(k).mode||(n>VAUTO?'compact':'cards');
+const vsave=()=>{try{localStorage.setItem(VKEY,JSON.stringify(VIEW))}catch{}};
+function viewList(key,list,ol){
+  const n=list.length,mode=vmode(key,n),cap=VCAP[mode],all=!!vstate(key).all,shown=all||n<=cap?list:list.slice(0,cap);
+  ol.classList.toggle('compact',mode==='compact');
+  let bar=ol.previousElementSibling;
+  if(!bar||!bar.classList.contains('vtools')){
+    bar=document.createElement('div');bar.className='vtools';bar.dataset.tier=key;
+    bar.innerHTML=`<span>View</span><span class="seg" role="group" aria-label="List layout"><button type="button" data-v="cards">Cards</button><button type="button" data-v="compact">Compact rows</button></span><button type="button" class="more" data-more></button><span data-n></span>`;
+    ol.before(bar);
+  }
+  bar.hidden=n<12;
+  for(const b of bar.querySelectorAll('[data-v]')){const on=String(b.dataset.v===mode);if(b.getAttribute('aria-pressed')!==on)b.setAttribute('aria-pressed',on)}
+  const more=bar.querySelector('[data-more]'),can=n>cap;
+  more.hidden=!can;
+  if(can){const t=all?`Show top ${cap} only`:`Show all ${n}`;if(more.textContent!==t)more.textContent=t;more.setAttribute('aria-expanded',String(all))}
+  const info=`showing ${shown.length} of ${n}`;if(bar.lastChild.textContent!==info)bar.lastChild.textContent=info;
+  return shown;
+}
+document.addEventListener('click',e=>{
+  const bar=e.target.closest&&e.target.closest('.vtools');if(!bar)return;
+  const key=bar.dataset.tier,st=vstate(key),v=e.target.closest('[data-v]');
+  if(v){st.mode=v.dataset.v;st.all=false}else if(e.target.closest('[data-more]'))st.all=!st.all;else return;
+  vsave();if(last)render(last,lastLive);
+});
+
+// ---- live tier (shadow mode): its own section; nothing here is ever added to the paper numbers above
+const shortAddr=a=>a?a.slice(0,4)+'…'+a.slice(-4):'';
+const lrow=(k,v,tip)=>`<div class="ml"><span${tip?` class="term" tabindex="0" data-tip="${esc(tip)}"`:''}>${k}</span><b>${v}</b></div>`;
+const lsol=(x,d=3)=>f(x,d)+' SOL';
+const lpnl=(x,d=3)=>`<span class="${cls(x)}">${sgn(x,d)} SOL</span>`;
+const lbar=(v,max,risk)=>`<div class="lbar${risk?' risk':''}" aria-hidden="true"><i style="width:${clamp(max>0?v/max*100:0,0,100).toFixed(1)}%"></i></div>`;
+function lspark(pts,base){
+  if(!pts||pts.length<2)return '';
+  const W=300,H=34,xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]).concat(base),x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys);
+  const X=t=>(t-x0)/((x1-x0)||1)*(W-4)+2,Y=v=>H-3-(v-y0)/((y1-y0)||1)*(H-6);
+  const d=pts.map((p,i)=>(i?'L':'M')+X(p[0]).toFixed(1)+' '+Y(p[1]).toFixed(1)).join(''),col=pts[pts.length-1][1]>=base?'var(--up)':'var(--down)';
+  return `<svg class="lspark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><line x1="2" x2="${W-2}" y1="${Y(base)}" y2="${Y(base)}" stroke="var(--line2)" stroke-dasharray="3 3" vector-effect="non-scaling-stroke"/><path d="${d}" fill="none" stroke="${col}" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>`;
+}
+let sqNames={};
+const sqLabel=k=>sqNames[k]?.label||k;
+function liveAgentCard(a,Lv){
+  const lim=Lv.limits,dd=Math.max(0,1-a.equity/a.capital),wr=a.closed?Math.round(a.wins/a.closed*100):null,twin=String(a.name).replace(/^LV-/,'');
+  const status=Lv.halt?'Entries paused: the live tier is halted.':a.positions.length?`Holding ${a.positions.length} open position${a.positions.length===1?'':'s'}.`:'Waiting for a setup that matches its frozen rules.';
+  return `<article class="lagent" aria-label="Live agent ${esc(a.name)}"><div class="arow"><b class="aname num">${esc(a.name)}</b><span class="badges"><span class="tag lv">LIVE</span><span class="tag" title="A live agent is a frozen copy of a tier-2 paper agent; its rules never change here.">frozen copy of ${esc(twin)}</span><span class="tag">${esc(sqLabel(a.squad))}</span></span>`+
+   `<span class="roi ${cls(a.pnl)}" data-tip="Live P&amp;L as a share of its live allocation">${pct(a.capital>0?a.pnl/a.capital:0)}</span></div>`+
+   `<div class="meta"><span>live P&amp;L <b class="${cls(a.pnl)}">${sgn(a.pnl,4)} SOL</b></span><span>equity <b>${f(a.equity,3)}</b> of <b>${f(a.capital,3)}</b> allocated</span><span>trades <b>${a.closed}</b></span><span>win rate <b>${wr===null?'—':wr+'%'}</b> (${a.wins}/${a.losses})</span><span>open <b>${a.positions.length}</b></span><span>fees <b>${f(a.fees,4)}</b></span></div>`+
+   lspark(a.eqHist,a.capital)+
+   `<div data-tip="Distance to the live kill line: down ${Math.round(dd*100)}% of ${Math.round(lim.agentKill*100)}% of its live allocation, then it is retired.">${lbar(dd,lim.agentKill,true)}</div>`+
+   `<p class="fate"><b>${status}</b> Retired at −${Math.round(lim.agentKill*100)}% of its allocation.</p>`+
+   (a.positions.length?`<div class="poss">${a.positions.map(p=>`<div class="pos"><span>${esc(p.sym)} <span class="mute">${p.venue==='curve'?Math.round(p.progress*100)+'% bonded':'PumpSwap'}${p.migrating?' · migrating':''}</span></span><span>${f(p.solIn,3)} → <span class="${cls(p.ret)}">${pct(p.ret,0)}</span> <span class="mute">${secs(p.heldS)}</span></span></div>`).join('')}</div>`:'')+`</article>`;
+}
+function renderLive(s,liveFlag){
+  const Lv=s.live,box=$('liveBox');
+  if(!Lv){box.hidden=true;return}
+  box.hidden=false;
+  sqNames=s.squads||{};
+  const lim=Lv.limits,off=Lv.mode==='off',bank=Lv.bank;
+  const ban=$('liveBanner');if(put(ban,esc(Lv.banner)))ban.className='live-banner'+(off?' off':'');
+  put($('liveNote'),`Everything in this box is <b>live balance</b>: a separate ledger with its own agents, trades and graveyard. The rest of the page is <b>paper money</b>, and the two are never added together. ${off?'The live tier is off: no live agent exists and nothing is simulated here.':'Shadow mode fills orders with the same simulation as the paper arena, but against this separate ledger. No real order is ever sent, and this page cannot send one.'}`);
+  // halt strip
+  const H=Lv.halt;let hh;
+  if(H)hh=`<b class="down">HALTED.</b> ${esc(H.why)}. Since ${hhmm(H.at)}. ${H.hard?'Hard stop: every live position was sold and entries stay closed until you press Resume.':H.until?`New entries are paused until ${new Date(H.until).toLocaleString()}; you can also press Resume.`:'New entries are paused.'}`;
+  else if(off)hh='<b>Not running.</b> The live tier is off.';
+  else{const why=!Lv.started?'the ledger has not opened yet (it opens with the first balance reading)':!Lv.entryOpen?'the live balance is too small to give an agent an account':'';hh=`<b class="up">Not halted.</b> New entries are ${Lv.entryOpen?'open':'closed'}${why&&!Lv.entryOpen?': '+esc(why):''}.`}
+  if(put($('liveHalt'),hh))$('liveHalt').className='lhalt'+(H?' on':off||!Lv.entryOpen?' warn':'');
+  // money panel
+  const wal=Lv.source==='wallet',ageT=Lv.realAt?ago(Lv.realAt)+' ago':'';
+  const cWallet=`<div class="mcell"><div class="mk"><span>Wallet (public address, read-only)</span><span>${wal?'wallet':'manual'}</span></div><div class="mv num" ${wal?`title="${esc(Lv.wallet)}"`:''}>${wal?esc(shortAddr(Lv.wallet)):'no address'}</div>`+
+    lrow('on-chain balance',wal?(Lv.real==null?'<span class="mute">not read yet</span>':lsol(Lv.real,4)):'<span class="mute">n/a (manual)</span>','The SOL balance read from the public address. This page only reads it; it cannot move it.')+
+    lrow('read',wal&&ageT?ageT:'<span class="mute">—</span>')+(Lv.realErr?`<div class="ml"><span class="down">balance read failed</span><b class="down" style="white-space:normal;text-align:right">${esc(Lv.realErr)}</b></div>`:'')+
+    lrow('manual shadow balance',lsol(Lv.manual,3)+(wal?' <span class="mute">(unused)</span>':''))+`</div>`;
+  const cLedger=`<div class="mcell"><div class="mk"><span>Ledger: live balance</span><span>${Lv.started?'open':'not opened'}</span></div><div class="mv">${Lv.started?f(bank,3):'—'} <small class="mute">SOL</small></div>`+
+    lrow('start balance',Lv.startBank==null?'—':lsol(Lv.startBank,3))+lrow('deposits / withdrawals',`<span class="${cls(Lv.flows)}">${sgn(Lv.flows,3)} SOL</span>`,'Money moved in or out of the wallet. It changes the live balance and the order sizes, never the profit.')+
+    lrow('live P&amp;L',lpnl(Lv.pnl),'Live balance minus start balance minus deposits and withdrawals.')+lrow('retired agents, P&amp;L',lpnl(Lv.deadPnl))+`</div>`;
+  const slots=`${Lv.agents.length} of ${lim.maxAgents}`;
+  const cPool=`<div class="mcell"><div class="mk"><span>Where the live balance sits</span><span>${slots} agents</span></div><div class="mv">${f(Lv.pool,3)} <small class="mute">SOL in pool</small></div>`+
+    lrow('in live agents',lsol(Lv.inAgents,3))+lrow('allocated to agents',lsol(Lv.allocated,3),'The accounts handed to live agents. The pool holds what no agent has.')+lrow('allocation per agent',lsol(Lv.slotShare,3),`Equal share of (live balance − ${Lv.reserve} SOL reserve) × ${Math.round(lim.allocFrac*100)}% over ${lim.maxAgents} slots.`)+lrow('reserve (never allocated)',lsol(Lv.reserve,3))+`</div>`;
+  const dayLim=bank*lim.dayLoss,ddv=Lv.drawdown,dayLoss=Math.max(0,-Lv.dayPnl);
+  const cRisk=`<div class="mcell"><div class="mk"><span>Risk limits</span><span>${Lv.halt?'halted':off?'off':'watching'}</span></div>`+
+    lrow('per-order cap',lsol(Lv.tradeCap,3),`One order may use at most ${Math.round(lim.maxTradePct*100)}% of the live balance and never more than ${lim.maxTradeSol} SOL.`)+
+    lrow('exposure / cap',`${f(Lv.exposure,3)} / ${f(Lv.exposureCap,3)} SOL`,`All open live positions together, at most ${Math.round(lim.maxExposure*100)}% of the live balance.`)+lbar(Lv.exposure,Lv.exposureCap)+
+    lrow('today\'s P&amp;L',lpnl(Lv.dayPnl),`If it falls ${Math.round(lim.dayLoss*100)}% of the balance within 24 h, new entries stop until the day is over.`)+lbar(dayLoss,dayLim,true)+
+    lrow('drawdown / limit',`${pct(ddv,1).replace('+','')} / ${Math.round(lim.maxDD*100)}%`,`Fall from the peak (deposits excluded). At ${Math.round(lim.maxDD*100)}% everything is sold and the tier halts until you press Resume.`)+lbar(ddv,lim.maxDD,true)+
+    lrow('order failures',`${Lv.fails} of ${Lv.failsOf}`,'Failed orders among the last 20. Too many pauses new entries for 15 minutes.')+`</div>`;
+  put($('liveMoney'),cWallet+cLedger+cPool+cRisk);
+  // balance chart
+  const sv=$('liveChart'),h=Lv.hist||[];
+  sv.style.display=h.length<2?'none':'';
+  if(h.length>=2)spark(sv,h,Lv.startBank??h[0][1]);
+  put($('liveChartNote'),h.length<2?'No live balance history yet: one point every 15 seconds once the ledger is open.':`Live balance, last ${h.length} samples (every 15 s). Dashed line: start balance. Deposits and withdrawals move this line without being profit.`);
+  // controls
+  const frozen=!liveFlag,L2=Lv;
+  const sync=(el,v)=>{if(lvDirty.has(el.id)||document.activeElement===el)return;v=String(v);if(el.value!==v)el.value=v};
+  sync($('lvMode'),L2.mode);sync($('lvWallet'),L2.wallet||'');sync($('lvManual'),L2.manual);
+  const busy=lvBusy||frozen;
+  $('lvApply').disabled=busy;$('lvReset').disabled=busy;$('lvHalt').disabled=busy||!!H||off;
+  const rb=$('lvResume');if(rb.hidden!==!H)rb.hidden=!H;rb.disabled=busy;
+  if(frozen&&!lvMsgSet)setLvMsg('This is a saved snapshot: the live controls are off.',false);
+  // agents
+  put($('liveAgN'),Lv.agents.length?`(${Lv.agents.length})`:'');
+  put($('liveAgents'),Lv.agents.length?Lv.agents.map(a=>liveAgentCard(a,Lv)).join(''):`<p class="empty">${off?'The live tier is off, so there are no live agents.':'No live agent yet. A tier-2 paper agent is copied here once it passes the gate below.'}</p>`);
+  // gate
+  put($('liveGateNote'),`A paper agent is copied into a free live slot only when it is at tier 2 with at least <b>${lim.gateTrades}</b> closed trades there, is ahead of its account and still ahead without its best trade, and the t-statistic of its per-trade returns is at least <b>${lim.gateT}</b> (about 90% confidence that its average trade is positive). At most ${lim.maxAgents} live agents; each is a frozen copy, retired after losing ${Math.round(lim.agentKill*100)}% of its allocation. The paper agent keeps trading on paper.`);
+  const C=Lv.candidates||[];
+  put($('liveGate'),'<thead><tr><th>Paper agent</th><th>Squad</th><th>Trades at tier 2</th><th class="r">t-stat</th><th>Gate</th></tr></thead><tbody>'+
+   (C.map(c=>`<tr><td class="num"><button type="button" class="linkbtn" data-open="${esc(c.name)}" aria-haspopup="dialog">${esc(c.name)}</button></td><td>${esc(s.squads[c.squad]?.label||c.squad)}</td>`+
+    `<td><span class="pbar${c.tierClosed>=lim.gateTrades?' ok':''}" aria-hidden="true"><i style="width:${clamp(c.tierClosed/lim.gateTrades*100,0,100).toFixed(0)}%"></i></span><span class="num">${c.tierClosed}/${lim.gateTrades}</span></td>`+
+    `<td class="r num ${c.t===null?'mute':c.t>=lim.gateT?'up':''}">${c.t===null?'n/a':f(c.t,2)} <span class="mute">/ ${lim.gateT}</span></td>`+
+    `<td class="wrapcell">${c.taken?'<b class="up">copied live</b>':c.ok?'<b class="up">qualified</b>':'<span class="mute">waiting:</span>'} ${esc(c.why)}</td></tr>`).join('')||'<tr><td colspan="5" class="mute">No tier-2 paper agent yet.</td></tr>')+'</tbody>');
+  // tape
+  const tr=Lv.trades||[];
+  if(changed('liveTape',tr.length+'|'+(tr.length?tr[tr.length-1].t+tr[tr.length-1].side:'')))
+    $('liveTape').innerHTML=tr.length?[...tr].reverse().slice(0,100).map(x=>`<div><span class="mute">${hhmm(x.t)}</span><span class="side-${esc(x.side)}">${esc(x.side)}</span><span>${esc(x.agent)} ${esc(x.sym)} <span class="mute">${esc(x.reason)}</span></span><span class="${x.side==='FAIL'?'down':x.pnl===undefined?'':cls(x.pnl)}">${x.pnl===undefined?f(x.sol,3):sgn(x.pnl,3)}</span></div>`).join(''):'<p class="empty">No live trades yet.</p>';
+  // graveyard
+  const gy=Lv.graveyard||[];
+  if(changed('liveGrave',gy.length+'|'+(gy.length?gy[gy.length-1].name+gy[gy.length-1].diedAt:'')))
+    $('liveGrave').innerHTML='<thead><tr><th>Live agent</th><th>Squad</th><th class="r">Lived</th><th class="r">Trades</th><th class="r">Win %</th><th class="r">Live P&amp;L SOL</th><th>Why it was retired</th></tr></thead><tbody>'+
+     ([...gy].reverse().map(g=>`<tr><td class="num">${esc(g.name)}</td><td>${esc(s.squads[g.squad]?.label||g.squad)}</td><td class="r num">${dur(g.diedAt-g.bornAt)}</td><td class="r num">${g.closed}</td><td class="r num">${g.closed?Math.round(g.wins/g.closed*100)+'%':'—'}</td><td class="r num ${cls(g.pnl)}">${sgn(g.pnl,3)}</td><td class="wrapcell">${esc(g.cause)}</td></tr>`).join('')||'<tr><td colspan="7" class="mute">No live agent has been retired.</td></tr>')+'</tbody>';
+}
+// live controls: sent to the engine through the page's worker channel (browser build) or POST /live (node build)
+const lvDirty=new Set();let lvBusy=false,lvMsgSet=false,lvTimer=0;
+function setLvMsg(text,err){const m=$('lvMsg');lvMsgSet=!!text;m.textContent=text;m.className=text?(err===true?'err':err===false?'':'ok'):'';if(err===false&&text)m.className=''}
+function liveSend(cfg){
+  if(last&&last.browser)return window.__ARENA_LIVE__?window.__ARENA_LIVE__(cfg):Promise.resolve({ok:false,error:'This page has no channel to the engine.'});
+  return fetch('/live',{method:'POST',body:JSON.stringify(cfg)}).then(r=>r.json());
+}
+async function liveRun(cfg,done,okText){
+  if(lvBusy)return;lvBusy=true;setLvMsg('Sending…',false);if(last)renderLive(last,lastLive);
+  let r;try{r=await liveSend(cfg)}catch(e){r={ok:false,error:'The engine is not reachable ('+(e&&e.message||'network error')+').'}}
+  lvBusy=false;
+  if(r&&r.ok){setLvMsg(okText||'Applied.',null);if(done)done();if(last&&!last.browser)try{show(await (await fetch('state',{cache:'no-store'})).json(),true)}catch{}}
+  else setLvMsg(((r&&r.error)||'The engine did not accept that.')+(r&&/Reset the live ledger first/.test(r.error||'')?' To switch: set Mode to Off and Apply, press Reset live ledger, then enter the wallet, choose Shadow and Apply.':''),true);
+  if(last)renderLive(last,lastLive);
+  clearTimeout(lvTimer);if(r&&r.ok)lvTimer=setTimeout(()=>{if($('lvMsg').className==='ok')setLvMsg('',false)},6000);
+}
+// A secret pasted by mistake never leaves the page: anything that cannot be a public address is refused here and wiped.
+const badAddr=w=>w&&(/\s/.test(w)||w.length>44||/^[\[{]/.test(w))?'That cannot be a public address (spaces or too long). Nothing was sent and the box was cleared. Never paste a private key or seed phrase.':'';
+for(const id of ['lvMode','lvWallet','lvManual'])$(id).addEventListener('input',()=>{lvDirty.add(id);if(lvMsgSet)setLvMsg('',false)});
+$('liveForm').addEventListener('submit',e=>{
+  e.preventDefault();const Lv=last&&last.live;if(!Lv)return;
+  const cfg={},mode=$('lvMode').value,w=$('lvWallet').value.trim(),man=$('lvManual').value.trim();
+  if(mode!==Lv.mode)cfg.mode=mode;
+  if(w!==Lv.wallet){const bad=badAddr(w);if(bad){$('lvWallet').value='';lvDirty.delete('lvWallet');setLvMsg(bad,true);return}cfg.wallet=w}
+  if(man!==''){const v=Number(man);if(!(v>=0&&v<=1e6)){setLvMsg('The manual shadow balance must be a number of SOL from 0 to 1,000,000.',true);return}if(v!==Lv.manual)cfg.manual=v}
+  if(!Object.keys(cfg).length){setLvMsg('Nothing to change.',false);return}
+  liveRun(cfg,()=>{for(const k of Object.keys(cfg))lvDirty.delete({mode:'lvMode',wallet:'lvWallet',manual:'lvManual'}[k])});
+});
+$('lvHalt').onclick=()=>liveRun({op:'halt'},null,'Stopped: new entries are blocked and open live positions are being sold.');
+$('lvResume').onclick=()=>liveRun({op:'resume'},null,'Resumed.');
+$('lvReset').onclick=()=>{if(confirm('Reset the live ledger? This retires every live agent, clears the live trades, graveyard and balance history, and starts the live ledger again. The paper arena is not touched.'))liveRun({op:'reset'},()=>{lvDirty.clear()},'Live ledger reset.')};
+
 // ---- main render
 function render(s,live){
   const t0=performance.now();
@@ -874,6 +1130,7 @@ function render(s,live){
   renderFeeds(s);
   renderTree(s);
   renderCosts(s);
+  try{renderLive(s,live)}catch(err){console.error('live tier render',err)}
   if(dName)renderDrawer(s);
   if(tipFor&&!tipFor.isConnected)hideTip();
   const ms=performance.now()-t0;perf.n++;perf.total+=ms;perf.last=ms;perf.max=Math.max(perf.max,ms);
