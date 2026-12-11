@@ -1,0 +1,883 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memecoin arena</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* Trading-floor console: one dark world, squads as three colored lanes, gains/losses as the only loud color.
+   One recurring device: the kill line (dashed red), wherever an agent's survival is at stake. */
+:root{color-scheme:dark;--bg:#0f1420;--panel:#161d2c;--panel2:#1b2335;--line:#25304a;--line2:#33405f;--ink:#e6e9f2;--mute:#8a93ab;--accent:#f0b43c;
+--new:#4fc3e8;--final:#f0b43c;--mig:#b08cf5;--up:#3ecf8e;--down:#f2626b;--display:"IBM Plex Sans",system-ui,sans-serif;--mono:"IBM Plex Mono",ui-monospace,Menlo,monospace}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 var(--display)}
+html.locked{overflow:hidden}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.up{color:var(--up)}.down{color:var(--down)}.mute{color:var(--mute)}
+button{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+/* header */
+.top{display:flex;flex-wrap:wrap;gap:10px 24px;align-items:center;justify-content:space-between;padding:14px 20px;border-bottom:1px solid var(--line)}
+.brand{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+.top h1{margin:0;font-size:18px;letter-spacing:.01em}
+.top h1 span{color:var(--accent)}
+.paper{display:inline-flex;align-items:baseline;gap:8px;padding:4px 10px;border:1.5px solid var(--accent);border-radius:4px;color:var(--accent);font:600 12px/1.2 var(--mono);letter-spacing:.08em;
+  background:repeating-linear-gradient(-45deg,rgba(240,180,60,.16) 0 6px,transparent 6px 12px);cursor:help}
+.paper small{font:500 12px var(--display);letter-spacing:0;color:var(--ink)}
+.status{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;color:var(--mute);font-size:12px}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:2px 9px;border-radius:99px;border:1px solid var(--line);font-size:12px;color:var(--ink)}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--up)}
+.pill.snap .dot{background:var(--accent)}
+.pill.err .dot{background:var(--down)}
+
+/* layout */
+main{padding:16px 20px 40px;display:grid;gap:18px;max-width:2000px;margin:0 auto}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+.tile{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px;min-width:0}
+.tile .k{color:var(--mute);font-size:12px}
+.tile .v{font:600 22px/1.25 var(--mono);margin-top:4px;overflow-wrap:anywhere}
+.tile .s{color:var(--mute);font-size:12px;margin-top:2px}
+.tile .v button{all:unset;cursor:pointer;border-bottom:1px dashed var(--mute)}
+.tile .v button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px;min-width:0}
+h2{margin:0;font-size:15px;font-weight:600;color:var(--ink);letter-spacing:.005em}
+.card>h2,.card-h{margin-bottom:10px}
+.card-h{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:baseline;justify-content:space-between}
+.sub{color:var(--mute);font-size:12px;margin:0}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr));gap:18px;align-items:start}
+.wrap{overflow-x:auto}
+.wrap.tall{max-height:440px;overflow:auto}
+.wrap.tall thead th{position:sticky;top:0;background:var(--panel);z-index:1}
+
+/* plain-language terms */
+.term{border-bottom:1px dotted currentColor;cursor:help;text-decoration:none}
+#tip{position:fixed;left:0;top:0;z-index:40;max-width:min(320px,calc(100vw - 16px));padding:8px 10px;border-radius:6px;background:#f3f5fa;color:#141a28;font:13px/1.4 var(--display);box-shadow:0 6px 24px rgba(0,0,0,.45);pointer-events:none}
+.guide{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:0 14px}
+.guide>summary{cursor:pointer;padding:11px 0;font-weight:600}
+.guide dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:10px 28px;margin:0 0 14px}
+.guide dt{font-weight:600}.guide dd{margin:2px 0 0;color:var(--mute);max-width:62ch}
+
+/* P&L chart */
+#totalChart{width:100%;height:190px;display:block}
+.legend{display:flex;flex-wrap:wrap;gap:4px 6px}
+.legend button{display:inline-flex;align-items:center;gap:6px;background:none;border:1px solid var(--line);border-radius:99px;padding:2px 10px;font-size:12px;cursor:pointer;color:var(--ink)}
+.legend button[aria-pressed="false"]{opacity:.45}
+.legend i{width:12px;height:3px;border-radius:2px;background:var(--c)}
+.legend b{font:500 12px var(--mono)}
+
+/* standings: one lane per squad, a ranked list */
+.sec-h{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;justify-content:space-between;margin-bottom:10px}
+.squads{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:16px;align-items:start}
+.lane{border-top:3px solid var(--c);background:var(--panel);border-radius:8px;border:1px solid var(--line);border-top:3px solid var(--c);min-width:0}
+.lh{padding:11px 14px;border-bottom:1px solid var(--line);display:grid;gap:2px}
+.lh .r1{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.lh b{color:var(--c);font-size:15px}
+.lh .r2{font-size:12px;color:var(--mute)}
+.alist{list-style:none;margin:0;padding:0}
+.agrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px;align-items:start}
+.agrid .agent{border:1px solid var(--line);border-left:3px solid var(--c);border-radius:8px;background:var(--panel2)}
+.agrid .agent:last-child{border-bottom:1px solid var(--line)}
+.tag.sqtag{border-color:var(--c);color:var(--c)}
+.note{color:var(--mute);font-size:12.5px;margin:2px 0 12px;max-width:72ch}
+.money{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px}
+.mcell{border:1px solid var(--line);border-top:3px solid var(--c,var(--line));border-radius:8px;padding:10px 12px;display:grid;gap:3px;min-width:0}
+.mcell .mk{font-size:12px;color:var(--mute);display:flex;justify-content:space-between;gap:8px}
+.mcell .mv{font:600 20px/1.25 var(--mono)}
+.mcell .ml{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--mute)}
+.mcell .ml b{font:500 12px var(--mono);color:var(--fg,inherit)}
+.gmoney{font-size:12.5px;color:var(--mute);margin:-4px 0 10px;font-family:var(--mono)}
+.gmoney b{font-weight:600}
+h2.sect{margin:0}h2 span{color:var(--mute);font-weight:500}
+.empty{color:var(--mute);font-size:12.5px;padding:10px 14px;grid-column:1/-1}
+.agent{padding:11px 14px 12px;border-bottom:1px solid var(--line);display:grid;gap:6px;cursor:pointer;position:relative}
+.agent:last-child{border-bottom:0}
+.agent:hover{background:rgba(255,255,255,.025)}
+.arow{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}
+.rank{font:500 11.5px var(--mono);color:var(--mute);cursor:help}
+.aname{font:600 14px var(--mono);background:none;border:0;padding:0;cursor:pointer;color:var(--ink);border-bottom:1px dashed transparent}
+.agent:hover .aname,.aname:focus-visible{border-bottom-color:var(--c)}
+.badges{display:inline-flex;flex-wrap:wrap;gap:4px;align-items:baseline;flex:1}
+.tag{font-size:11px;color:var(--mute);border:1px solid var(--line);border-radius:4px;padding:0 5px}
+.crown{color:var(--accent)}
+.roi{font:600 13px var(--mono);padding:1px 8px;border-radius:5px;margin-left:auto}
+.roi.up{background:rgba(62,207,142,.12)}.roi.down{background:rgba(242,98,107,.12)}
+.meta{display:flex;flex-wrap:wrap;gap:2px 12px;font-size:12px;color:var(--mute)}
+.meta b{color:var(--ink);font-weight:500;font-family:var(--mono)}
+.spark{width:100%;height:34px;display:block}
+.danger{height:5px;border-radius:3px;background:var(--line);position:relative}
+.danger i{display:block;height:100%;border-radius:3px;background:linear-gradient(90deg,rgba(242,98,107,.45),var(--down))}
+.danger::after{content:"";position:absolute;right:0;top:-3px;bottom:-3px;border-right:2px dashed var(--down)}
+.fate{margin:0;font-size:12.5px;padding-left:9px;border-left:2px solid var(--line2);color:var(--mute)}
+.fate b{font-weight:600}
+.fate.f-champ{border-color:var(--accent)}.fate.f-champ b{color:var(--accent)}
+.fate.f-cut{border-color:var(--down);color:var(--ink)}.fate.f-cut b{color:var(--down)}
+.fate.f-dd,.fate.f-idle,.fate.f-luck{border-color:#e98b5a;color:var(--ink)}.fate.f-dd b,.fate.f-idle b,.fate.f-luck b{color:#f29a6b}
+.fate.f-shield b,.fate.f-lead b{color:var(--ink)}
+.poss{display:grid;gap:3px}.poss:empty{display:none}
+.pos{font:12px var(--mono);display:flex;justify-content:space-between;gap:8px;background:rgba(255,255,255,.035);border-radius:4px;padding:3px 7px}
+.learnline{margin:0;font-size:12px;color:var(--mute)}.learnline b{color:var(--ink);font-weight:500}
+
+/* token board */
+#board td,#board th{padding:5px 9px}
+#board th:first-child,#board td:first-child{position:sticky;left:0;background:var(--panel);z-index:1}
+.bond{display:inline-block;width:64px;height:6px;border-radius:3px;background:var(--line);vertical-align:middle;margin-right:6px;overflow:hidden}
+.bond i{display:block;height:100%;background:var(--final)}
+.chip{display:inline-block;font:500 11px var(--mono);padding:1px 6px;border-radius:4px;border:1px solid var(--c);color:var(--c);background:none;cursor:pointer;margin:1px 3px 1px 0}
+.chip.buying{border-style:dashed;opacity:.85}
+.mini{width:72px;height:20px;vertical-align:middle}
+.venue{font-size:11px;color:var(--mute)}
+
+/* feeds */
+.feed{max-height:420px;overflow:auto;font:12px/1.5 var(--mono)}
+.feed div{display:grid;grid-template-columns:62px 40px 1fr auto;gap:8px;padding:3px 0;border-bottom:1px solid rgba(37,48,74,.6)}
+.feed .ev{grid-template-columns:62px 1fr}
+.feed [data-open]{cursor:pointer;text-decoration:underline dotted;text-underline-offset:2px}
+.side-BUY{color:var(--new)}.side-SELL{color:var(--accent)}.side-FAIL{color:var(--down)}
+.k-kill{color:var(--down)}.k-spawn{color:var(--new)}.k-reward{color:var(--accent)}.k-learn{color:#9db4ff}
+
+/* tables */
+table{border-collapse:collapse;width:100%;font-size:12px}
+th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--mute);font-weight:500}
+td.r,th.r{text-align:right}
+#costs td:nth-child(2){white-space:normal;min-width:0}
+#costs td:first-child{white-space:normal;min-width:120px}
+td.wrapcell{white-space:normal;min-width:200px}
+.linkbtn{background:none;border:0;padding:0;font:inherit;color:var(--ink);cursor:pointer;border-bottom:1px dashed var(--mute)}
+.fm{display:grid;gap:8px;font-size:13px}.fm .row{display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid rgba(37,48,74,.6);padding-bottom:6px}.fm .row:last-child{border:0}.fm b{font-family:var(--mono);font-weight:500;text-align:right}.fm small{color:var(--mute);display:block;font-size:11px}
+
+/* lifelines */
+#tree svg{display:block;width:100%}
+#tree [data-open]{cursor:pointer}
+#tree [data-open]:hover rect{stroke:var(--ink);stroke-width:1}
+.foot{font-size:12px;margin:0;color:var(--mute);max-width:110ch}
+
+/* agent drawer */
+.scrim{position:fixed;inset:0;background:rgba(5,8,14,.6);z-index:20}
+.drawer{position:fixed;top:0;right:0;bottom:0;width:min(760px,100vw);background:var(--bg);border-left:1px solid var(--line2);z-index:21;display:flex;flex-direction:column;box-shadow:-16px 0 40px rgba(0,0,0,.4);animation:slide .16s ease-out}
+@keyframes slide{from{transform:translateX(24px);opacity:.4}}
+.drawer[hidden],.scrim[hidden],#tip[hidden]{display:none}
+.dh{padding:14px 18px 12px;border-top:3px solid var(--c);border-bottom:1px solid var(--line);display:flex;gap:12px;justify-content:space-between;align-items:flex-start;background:var(--panel)}
+.dh h2{font:600 20px var(--mono);color:var(--ink)}
+.dtitle{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}
+.paper.mini{font-size:10.5px;padding:2px 7px;cursor:default}
+.dh p{margin:2px 0 0;color:var(--mute);font-size:12.5px}
+.dnav{display:flex;gap:6px;flex-shrink:0}
+.dnav button{background:var(--panel2);border:1px solid var(--line2);border-radius:6px;min-width:34px;height:34px;cursor:pointer;font-size:16px;line-height:1}
+.dnav button:disabled{opacity:.35;cursor:default}
+.dbody{overflow:auto;padding:14px 18px 48px;display:grid;grid-template-columns:minmax(0,1fr);gap:22px;align-content:start;overscroll-behavior:contain}
+.dbody h3{margin:0 0 8px;font-size:13px;font-weight:600}
+.dbody section>p{margin:0}
+.dfate{padding:10px 12px;border-radius:6px;background:var(--panel);border-left:3px solid var(--line2);font-size:13px}
+.dfate.f-champ{border-color:var(--accent)}.dfate.f-cut,.dfate.f-dead{border-color:var(--down)}.dfate.f-dd,.dfate.f-idle,.dfate.f-luck{border-color:#e98b5a}
+.dfate p{margin:0}.dfate p+p{margin-top:4px;color:var(--mute)}
+.nums{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:8px}
+.nums div{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:7px 10px}
+.nums span{display:block;color:var(--mute);font-size:11.5px}
+.nums b{font:600 15px var(--mono)}
+#dChart{width:100%;height:230px;display:block;background:var(--panel);border:1px solid var(--line);border-radius:6px}
+.key{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--mute);margin-top:6px}
+.key svg{vertical-align:-2px;margin-right:4px}
+.tl{display:grid;gap:4px}
+.tr{border:1px solid var(--line);border-radius:6px;background:var(--panel)}
+.tr>summary{position:relative;display:grid;grid-template-columns:52px minmax(70px,1fr) 64px 82px minmax(110px,1.3fr);gap:4px 10px;align-items:baseline;padding:6px 10px 6px 22px;cursor:pointer;font-size:12.5px;list-style:none}
+.tr>summary::-webkit-details-marker{display:none}
+.tr>summary::before{content:"▸";position:absolute;left:8px;top:7px;color:var(--mute);font-size:10px}
+.tr[open]>summary::before{content:"▾"}
+.tr>summary .q{grid-column:2/-1;font-size:11.5px}
+.tr .pm{padding:2px 12px 10px 12px;display:grid;gap:4px;font-size:12.5px;line-height:1.5;max-width:75ch}
+.q.gg{color:var(--up)}.q.bg{color:var(--accent)}.q.gb{color:var(--mute)}.q.bb{color:var(--down)}.q.fx{color:var(--mute)}
+.je{border-left:2px solid var(--line2);padding:1px 0 1px 10px;display:grid;gap:2px;font-size:12.5px;max-width:78ch}
+.je.k-review{border-color:var(--accent)}.je.k-risk{border-color:var(--down)}.je.k-adapt{border-color:var(--new)}
+.je .h{font-family:var(--mono);font-size:12px}
+.jlist{display:grid;gap:9px}
+.lessons{display:grid;gap:4px;padding:9px 11px;border-radius:6px;background:var(--panel);font-size:12.5px;margin-bottom:10px}
+.genes{display:grid;gap:5px}
+.gene{display:grid;grid-template-columns:minmax(96px,9.5rem) 4.6rem minmax(60px,1fr) 4.6rem 5rem;gap:8px;align-items:center;font-size:12px}
+.gene .glo,.gene .ghi{font:11px var(--mono);color:var(--mute);white-space:nowrap}.gene .glo{text-align:right}
+.gene .gv{font:600 12px var(--mono);text-align:right;white-space:nowrap}
+.track{position:relative;height:14px}
+.track::before{content:"";position:absolute;left:0;right:0;top:6px;height:2px;background:var(--line2);border-radius:1px}
+.track i,.track b{position:absolute;top:50%;transform:translate(-50%,-50%);border-radius:50%}
+.track i{width:7px;height:7px;background:var(--mute);opacity:.55}
+.track b{width:12px;height:12px;background:var(--c);box-shadow:0 0 0 2px var(--bg)}
+.fam{display:grid;gap:6px;font-size:12.5px}
+.fam .who{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}
+
+@media (max-width:640px){
+  .top{padding:12px 14px}main{padding:12px 12px 32px;gap:14px}
+  .dh h2{font-size:18px}
+  .tiles{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.tile{padding:10px 11px}.tile .v{font-size:18px}
+  .tr>summary{grid-template-columns:44px 1fr auto;}.tr>summary .why{grid-column:2/-1}
+  .gene{grid-template-columns:minmax(84px,7.5rem) 0 minmax(40px,1fr) 0 4.6rem;gap:6px}.gene .glo,.gene .ghi{visibility:hidden}
+  .dh{padding:12px 14px}.dbody{padding:12px 14px 40px}
+  .feed div{grid-template-columns:58px 34px 1fr auto;gap:6px}
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <h1><span>J.A.R.V.I.S.</span> memecoin arena</h1>
+    <span class="paper" tabindex="0" data-tip="Every trade here is simulated against live pump.fun and PumpSwap prices. There is no wallet, no private key and no real order.">PAPER TRADING <small>simulated fills, no real money</small></span>
+  </div>
+  <div class="status" id="status"><span class="pill" id="mode"><i class="dot"></i>connecting…</span></div>
+</header>
+
+<main>
+  <section class="tiles" id="tiles" aria-label="Summary"></section>
+
+  <details class="guide" id="guide"><summary>How the arena works and what the numbers mean</summary><dl id="glossary"></dl></details>
+
+  <section class="card" aria-labelledby="hPnl">
+    <div class="card-h"><h2 id="hPnl">Paper P&amp;L over time, all agents ever born</h2><div class="legend" id="pnlLegend" aria-label="Show or hide lines"></div></div>
+    <svg id="totalChart" role="img" aria-label="Total and per-squad paper profit and loss over time"></svg>
+  </section>
+
+  <section class="card" id="moneyBox" aria-labelledby="hMoney">
+    <h2 id="hMoney">Money by group</h2>
+    <p class="note" id="moneyNote"></p>
+    <div class="money" id="money"></div>
+  </section>
+
+  <section class="card" id="provenBox" aria-labelledby="hProven">
+    <h2 id="hProven">Profitable traders <span id="provenN"></span></h2>
+    <p class="note" id="provenNote"></p>
+    <p class="gmoney" id="provenMoney"></p>
+    <ol class="alist agrid" id="proven"></ol>
+  </section>
+  <section class="card" id="untestedBox" aria-labelledby="hUntested">
+    <h2 id="hUntested">Untested <span id="untestedN"></span></h2>
+    <p class="note" id="untestedNote"></p>
+    <p class="gmoney" id="untestedMoney"></p>
+    <ol class="alist agrid" id="untested"></ol>
+  </section>
+  <section aria-labelledby="hRest">
+    <h2 class="sect" id="hRest">Tested and not profitable, by squad</h2>
+    <p class="note" id="standNote"></p>
+    <div class="squads" id="squads"></div>
+  </section>
+
+  <section class="card" aria-labelledby="hBoard">
+    <div class="card-h"><h2 id="hBoard">Tokens being watched</h2><p class="sub" id="boardNote"></p></div>
+    <div class="wrap"><table id="board"></table></div>
+  </section>
+
+  <section class="two">
+    <div class="card"><h2>Trade tape</h2><div class="feed" id="tape"></div></div>
+    <div class="card"><h2>Evolution &amp; learning log</h2><div class="feed" id="log"></div></div>
+  </section>
+
+  <section class="card" aria-labelledby="hTree">
+    <div class="card-h"><h2 id="hTree">Lifelines and lineage</h2><p class="sub">Each bar is one agent, from birth to death or now. Vertical ticks link a child to its parents. Faded bars are terminated agents; select one for its record.</p></div>
+    <div id="tree"></div>
+  </section>
+
+  <section class="card"><h2>Graveyard: terminated agents</h2><div class="wrap tall"><table id="grave"></table></div></section>
+
+  <section class="two">
+    <div class="card"><h2>Where the money goes</h2><div class="wrap"><table id="costs"></table></div></div>
+    <div class="card"><h2>Fee market &amp; data usage</h2><div id="feemkt" class="fm"></div></div>
+  </section>
+  <p class="foot">Paper trading only: fills are simulated against live pump.fun bonding-curve and PumpSwap reserves when the transaction lands (one tick or later after the decision), with DEX fees, network base fee, priority fee, Jito tip, token-account rent and slippage checks. No wallet or real order is involved.</p>
+</main>
+
+<div class="scrim" id="scrim" hidden></div>
+<aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="dTitle" hidden>
+  <header class="dh">
+    <div><div class="dtitle"><h2 id="dTitle"></h2><span class="paper mini" data-tip="Simulated fills only: no wallet, no real money.">PAPER</span></div><p id="dSub"></p></div>
+    <div class="dnav">
+      <button type="button" id="dPrev" aria-label="Previous agent in this list">‹</button>
+      <button type="button" id="dNext" aria-label="Next agent in this list">›</button>
+      <button type="button" id="dClose" aria-label="Close agent details">✕</button>
+    </div>
+  </header>
+  <div class="dbody" id="dBody" tabindex="-1">
+    <section id="dFate" class="dfate" aria-live="polite"></section>
+    <section><div class="nums" id="dNums"></div></section>
+    <section aria-labelledby="hEq"><h3 id="hEq">Equity, with its trades</h3><svg id="dChart" role="img" aria-label="Equity over time with trade markers"></svg><div class="key" id="dKey"></div></section>
+    <section id="dPosWrap"><h3>Open positions</h3><div id="dPos"></div></section>
+    <section aria-labelledby="hTr"><h3 id="hTr">Closed trades and post-mortems</h3><div id="dTrades"></div></section>
+    <section aria-labelledby="hLr"><h3 id="hLr">Self-improvement: lessons and reviews</h3><div id="dLearn"></div></section>
+    <section aria-labelledby="hGe"><h3 id="hGe">Genome against the squad's range</h3><p class="sub" style="margin:-4px 0 8px">The big dot is this agent; small dots are its living squad-mates. Ends of each line are the limits mutation can reach.</p><div id="dGenes" class="genes"></div></section>
+    <section aria-labelledby="hCo"><h3 id="hCo">Execution costs</h3><div id="dCost"></div></section>
+    <section aria-labelledby="hFa"><h3 id="hFa">Family</h3><div id="dFam" class="fam"></div></section>
+  </div>
+</aside>
+<div id="tip" role="tooltip" hidden></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const f=(x,d=2)=>Number(x).toFixed(d);
+const sgn=(x,d=2)=>(x>0?'+':x<0?'−':'')+f(Math.abs(x),d);
+const pct=(x,d=1)=>sgn(x*100,d)+'%';
+const cls=x=>x>0?'up':x<0?'down':'mute';
+const ago=t=>{const s=Math.max(0,Math.round((Date.now()-t)/1000));return s<60?s+'s':s<3600?Math.floor(s/60)+'m':Math.floor(s/3600)+'h'+String(Math.floor(s%3600/60)).padStart(2,'0')};
+const hhmm=t=>new Date(t).toTimeString().slice(0,8);
+const dur=ms=>{const m=Math.round(ms/60000);return m<60?m+' min':Math.floor(m/60)+' h '+(m%60)+' min'};
+const secs=v=>v<120?Math.round(v)+' s':v<7200?Math.round(v/60)+' min':f(v/3600,1)+' h';
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+const ord=n=>n+(['th','st','nd','rd'][(n%100-20)%10]||['th','st','nd','rd'][n%100]||'th');
+const SQC={NEW:'var(--new)',FINAL:'var(--final)',MIGRATED:'var(--mig)'};
+const sqc=k=>SQC[k]||'var(--accent)';
+const term=(word,tip)=>`<span class="term" tabindex="0" data-tip="${esc(tip)}">${word}</span>`;
+
+// ---- render bookkeeping: only touch the DOM where the markup actually changed
+const memo=new WeakMap();
+function put(el,html){if(el&&memo.get(el)!==html){el.innerHTML=html;memo.set(el,html);return true}return false}
+const sigs=new Map();
+const changed=(key,sig)=>sigs.get(key)===sig?false:(sigs.set(key,sig),true);
+const perf={n:0,total:0,last:0,max:0};
+
+// ---- glossary (plain language; numbers come from the engine's own settings)
+function glossary(s){
+  const C=s.cfg,K=Math.round(C.KILL_DRAWDOWN*100);
+  return {
+    score:`How agents are ranked inside a squad: profit as a share of the ${C.START_SOL} SOL starting capital, minus half the agent's worst drop from a peak. Champion rewards do not count as profit.`,
+    drawdown:`How far equity has fallen from its highest point so far. "Max DD" is the worst such drop.`,
+    kill:`An agent whose equity falls ${K}% below its capital is shut down at once and replaced. The dashed red line marks it.`,
+    evaluation:`Every ${C.EVAL_MIN} minutes each squad is ranked by score. The leader earns +${C.REWARD_SOL} SOL capital. The last agent is cut if its score is negative after ${C.MIN_TRADES_TO_JUDGE??3}+ trades, and agents with no trades for ${C.IDLE_EVALS??2} evaluations (while squad-mates trade) are cut too. Each cut agent is replaced by a child of the squad's two best agents, or now and then by a random newcomer.`,
+    equity:'Cash plus what the open positions would sell for now.',
+    roi:'Return on capital: equity divided by capital, minus 1. Capital grows when an agent wins a champion reward.',
+    fee:'Fee level: how much priority fee and Jito tip the agent pays per transaction, from the cheapest on the market (0%) to the top (100%). Higher lands sooner and costs more.',
+    slip:'Slippage tolerance: if the fill would be worse than the price seen at decision time by more than this, the transaction fails and still pays its network fees.',
+    bonded:'How much of a pump.fun bonding curve has been bought. At 100% the token graduates (migrates) to a PumpSwap pool.',
+    genome:'The agent\'s trading rules: which tokens it buys, how much, and when it sells. Children get a mix of their parents\' genomes with small random changes.',
+    review:`Every ${C.LEARN?.REVIEW_EVERY??4} trades an agent reviews its record, changes one setting, then keeps or undoes that change after the next ${C.LEARN?.MEASURE??6} trades.`,
+    verdict:'Each closed trade is judged twice: was the decision sound, and did it make money? A good decision can lose, and a bad one can get lucky.',
+    momentum:'Price change over the last minute.',
+    inflow:'SOL bought minus SOL sold over the last minute.',
+    gen:'Generation 1 is the starting population. A child is one generation after its younger parent.',
+  };
+}
+function renderGlossary(s){
+  const G=glossary(s);
+  const rows=[['Score',G.score],['Evaluation',G.evaluation],['Kill line',G.kill],['Drawdown',G.drawdown],['Equity',G.equity],['ROI',G.roi],['Genome',G.genome],['Fee level',G.fee],['Slippage tolerance',G.slip],['Bonded',G.bonded],['Self-review',G.review],['Verdict',G.verdict]];
+  put($('glossary'),rows.map(([k,v])=>`<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join(''));
+}
+
+// ---- genome vocabulary
+const GL={speed:'fee level',slip:'slippage tolerance',maxAgeS:'max token age',minMcap:'min market cap',maxMcap:'max market cap',momWin:'momentum window',mom:'min momentum',inflow:'min net inflow',maxFromAth:'max below high',minFromAth:'min below high',pMin:'min bonded',pMax:'max bonded',exitProgress:'sell at bonded',minLiq:'min pool liquidity',maxHoldS:'max hold time',tp:'take profit',sl:'stop loss',trailArm:'trail arms at',trail:'trail gives back',sizePct:'position size',maxOpen:'max open positions'};
+const GD={maxAgeS:'Only buys tokens younger than this.',minMcap:'Lowest market cap (in SOL) it will buy at.',maxMcap:'Highest market cap (in SOL) it will buy at.',momWin:'The look-back window for momentum and net inflow.',
+ mom:'Minimum price rise over the momentum window before it buys.',inflow:'Minimum SOL bought minus sold over the momentum window before it buys.',maxFromAth:'Skips tokens that are more than this far below their high.',minFromAth:'Only buys once the price is at least this far below its high (dip buying).',
+ pMin:'Lowest bonding-curve progress it buys at.',pMax:'Highest bonding-curve progress it buys at.',exitProgress:'Sells when the curve is this full; "hold" means it rides through the migration to PumpSwap.',minLiq:'Minimum SOL in the PumpSwap pool.',
+ maxHoldS:'Sells after holding this long, whatever the price.',tp:'Take profit: sells when the position is up this much.',sl:'Stop loss: sells when the position is down this much.',trailArm:'The trailing stop switches on once the position is up this much…',
+ trail:'…and then sells if the price gives back this much from its peak.',sizePct:'Share of equity put into each buy.',maxOpen:'Most positions held at the same time.',speed:'Fee level: priority fee and Jito tip, from the cheapest on the market (0%) to the top (100%). Higher lands sooner and costs more.',
+ slip:'Slippage tolerance: a fill worse than the decision-time quote by more than this fails, and still pays network fees.'};
+const PCT=new Set(['speed','slip','mom','maxFromAth','minFromAth','pMin','pMax','exitProgress','tp','sl','trailArm','trail','sizePct']);
+const gv=(k,v)=>v===undefined||v===null?'—':PCT.has(k)?(k==='exitProgress'&&v>=1?'hold':Math.round(v*100)+'%'):/S$|Win$/.test(k)?secs(v):k==='maxOpen'?String(Math.round(v)):f(v,1)+(/Mcap|Liq|inflow/.test(k)?' SOL':'');
+
+// ---- P&L without the single best closed trade. Null unless the engine can see every trade
+// (summary().bestTrade, or the book of a full snapshot): then "realized minus best trade" is exact.
+function exBest(a){
+  if(a.closed<2)return null;
+  if(a.bestTrade!==undefined)return a.bestTrade===null?null:a.realized-a.bestTrade;
+  return a.book&&a.book.length>=a.closed?a.realized-Math.max(...a.book.map(r=>r.pnl)):null;
+}
+const needOf=s=>s.cfg.MIN_TRADES_TO_JUDGE||3; // the same bar the engine uses before it judges an agent
+// ---- who is safe, who is next: mirrors evaluate() and riskCheck() in arena.mjs
+function standings(s){
+  const C=s.cfg,K=C.KILL_DRAWDOWN,minAge=C.EVAL_MIN*60e3*.9,MIN=needOf(s),IDLE=C.IDLE_EVALS??2;
+  const lists={},fate=new Map(),rank=new Map();
+  for(const key of Object.keys(s.squads)){
+    const list=s.agents.filter(a=>a.squad===key).sort((a,b)=>b.score-a.score);lists[key]=list;
+    const crown=s.agents.some(x=>'crownOk' in x),champ=crown?list.find(x=>x.crownOk):list[0],worst=list[list.length-1];
+    list.forEach((a,i)=>{
+      rank.set(a.name,[i+1,list.length]);
+      const dd=Math.max(0,1-a.equity/a.capital),age=s.now-a.bornAt,out=[];
+      const add=(sev,kind,head,text)=>out.push({sev,kind,head,text});
+      if(a===champ){
+        if(crown||(a.closed>=1&&a.score>0))add(1,'champ','Champion.',`Earns +${C.REWARD_SOL} SOL capital at the next evaluation if it is still first${crown?' and still ahead without its best trade':''}.`);
+        else add(.5,'lead','First, unrewarded.',`Needs a closed trade and a positive score to earn the +${C.REWARD_SOL} SOL.`);
+      }else if(crown&&a===list[0]){
+        add(.5,'lead','First, unrewarded.',a.closed<MIN?`Needs ${MIN} closed trades before it can earn the +${C.REWARD_SOL} SOL.`:a.score<=0?`Needs a positive score to earn the +${C.REWARD_SOL} SOL.`:`Ahead only because of its best trade: without it the score is ${sgn(a.robust??0,3)}, so no reward.`);
+      }
+      if(a===worst&&a!==champ&&a.score<0){
+        if(a.closed>=MIN&&age>=minAge)add(5,'cut','Next to be cut.',`Last in the squad with a negative score (${sgn(a.score,3)}) after ${a.closed} trades.`);
+        else if(a.closed<MIN)add(2,'shield','Last, but protected.',`Cannot be cut until it has ${MIN} closed trades (it has ${a.closed}).`);
+        else add(2,'shield','Last, but too young to cut.',`It can be cut in ${dur(minAge-age)}.`);
+      }
+      if(a!==champ&&a.idleEvals>=IDLE-1&&!a.positions.length&&!(a.tradesWindow>0))
+        add(a.idleEvals>=IDLE-1?3:1.5,'idle','Idle.',`No trades for ${a.idleEvals} evaluation${a.idleEvals===1?'':'s'}: cut at the next one if it still has none while squad-mates trade.`);
+      if(dd>=K*.5)add(dd>=K*.75?4:2.5,'dd','Near the kill line.',`Down ${Math.round(dd*100)}% from its capital; ${Math.round(K*100)}% shuts it down.`);
+      const eb=exBest(a);
+      if(a.closed>=MIN&&a.roi>0&&eb!==null&&eb<=0)add(1.2,'luck','Possibly one lucky trade.',`Without its best trade it would be at ${sgn(eb,2)} SOL.`);
+      if(!out.length)add(0,'mid','Safe for now.',a.closed?`Not last and not idle; ${dd>0?Math.round(dd*100)+'% below':'at or above'} its capital.`:'No trades yet: waiting for a setup that matches its genome.');
+      out.sort((x,y)=>y.sev-x.sev);fate.set(a.name,out);
+    });
+  }
+  // the three groups the page shows: profitable (judged and ahead), untested (too few trades to judge), everything else by squad
+  const proven=s.agents.filter(a=>a.closed>=MIN&&a.roi>0).sort((a,b)=>b.score-a.score);
+  const untested=s.agents.filter(a=>a.closed<MIN).sort((a,b)=>b.closed-a.closed||b.roi-a.roi);
+  const rest={},group=new Map();
+  for(const key of Object.keys(s.squads))rest[key]=lists[key].filter(a=>a.closed>=MIN&&a.roi<=0);
+  const tag=(list,id,label)=>list.forEach(a=>group.set(a.name,{id,label,names:list.map(x=>x.name)}));
+  tag(proven,'proven','Profitable trader');tag(untested,'untested','Untested');
+  for(const key of Object.keys(rest))tag(rest[key],key,'Tested, not profitable');
+  return {lists,fate,rank,proven,untested,rest,group,need:MIN};
+}
+
+// ---- tooltip for terms (hover and keyboard focus)
+const tip=$('tip');let tipFor=null;
+function showTip(el){
+  const t=el.getAttribute('data-tip');if(!t)return;
+  tip.textContent=t;tip.hidden=false;tipFor=el;el.setAttribute('aria-describedby','tip');
+  const r=el.getBoundingClientRect(),w=tip.offsetWidth,h=tip.offsetHeight;
+  const x=clamp(r.left+r.width/2-w/2,8,innerWidth-w-8);let y=r.top-h-8;if(y<8)y=r.bottom+8;
+  tip.style.transform=`translate(${Math.round(x)}px,${Math.round(y)}px)`;
+}
+function hideTip(){if(tipFor)tipFor.removeAttribute('aria-describedby');tip.hidden=true;tipFor=null}
+document.addEventListener('pointerover',e=>{const el=e.target.closest&&e.target.closest('[data-tip]');if(el&&el!==tipFor)showTip(el);else if(!el&&tipFor)hideTip()});
+document.addEventListener('focusin',e=>{const el=e.target.closest&&e.target.closest('[data-tip]');el?showTip(el):hideTip()});
+document.addEventListener('focusout',()=>hideTip());
+addEventListener('scroll',()=>{if(tipFor)hideTip()},true);
+
+// ---- charts
+function spark(svg,pts,base){
+  const flat=!pts||pts.length<2||pts.every(p=>p[1]===pts[0][1]);
+  svg.style.display=flat?'none':'';
+  const w=svg.clientWidth||280,h=svg.clientHeight||34;
+  const sig=`${w}|${pts?pts.length:0}|${pts&&pts.length?pts[pts.length-1].join():''}|${base}`;
+  if(svg._sig===sig)return;svg._sig=sig;
+  svg.setAttribute('viewBox',`0 0 ${w} ${h}`);
+  if(!pts||pts.length<2){svg.innerHTML='';return}
+  const xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]).concat(base);
+  const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys);
+  const X=t=>(t-x0)/((x1-x0)||1)*(w-4)+2,Y=v=>h-3-(v-y0)/((y1-y0)||1)*(h-6);
+  const d=pts.map((p,i)=>(i?'L':'M')+X(p[0]).toFixed(1)+' '+Y(p[1]).toFixed(1)).join('');
+  const last=pts[pts.length-1][1],col=last>=base?'var(--up)':'var(--down)';
+  svg.innerHTML=`<line x1="2" x2="${w-2}" y1="${Y(base)}" y2="${Y(base)}" stroke="var(--line2)" stroke-dasharray="3 3"/>`+
+   `<path d="${d} L${X(x1)} ${h} L${X(x0)} ${h} Z" fill="${col}" opacity=".08"/><path d="${d}" fill="none" stroke="${col}" stroke-width="1.5"/>`+
+   `<circle cx="${X(pts[pts.length-1][0])}" cy="${Y(last)}" r="2.5" fill="${col}"/>`;
+}
+function niceTicks(lo,hi,n=4){const raw=(hi-lo)/n,mag=10**Math.floor(Math.log10(raw)),r=raw/mag,step=(r<1.5?1:r<3?2:r<7?5:10)*mag,out=[];for(let v=Math.ceil(lo/step-1e-9)*step;v<=hi+step*1e-9;v+=step)out.push(Math.abs(v)<step*1e-6?0:+v.toFixed(8));return out}
+const hiddenSeries=new Set();
+function pnlChart(s){
+  const svg=$('totalChart'),w=svg.clientWidth||800,h=190,pts=s.totalHist||[],sq=s.squadHist||[],keys=Object.keys(s.squads);
+  const lastT=pts.length?pts[pts.length-1]:null,lastS=sq.length?sq[sq.length-1]:null;
+  // legend doubles as the current readout
+  const series=[{id:'all',label:'All agents',c:'var(--ink)',v:lastT?lastT[1]:s.totals.pnl}].concat(sq.length?keys.map((k,i)=>({id:k,label:s.squads[k].label,c:sqc(k),v:lastS[i+1]})):[]);
+  const leg=$('pnlLegend');
+  if(changed('legKeys',series.map(x=>x.id).join()))leg.innerHTML=series.map(x=>`<button type="button" data-series="${x.id}" aria-pressed="${!hiddenSeries.has(x.id)}" style="--c:${x.c}"><i></i>${esc(x.label)} <b class="num"></b></button>`).join('');
+  for(const x of series){const b=leg.querySelector(`[data-series="${x.id}"] b`);if(b){b.textContent=sgn(x.v,3);b.className='num '+cls(x.v)}}
+  if(!changed('pnl',`${w}|${pts.length}|${lastT&&lastT.join()}|${sq.length}|${[...hiddenSeries].join()}`))return;
+  svg.setAttribute('viewBox',`0 0 ${w} ${h}`);
+  if(pts.length<2){svg.innerHTML=`<text x="12" y="90" fill="var(--mute)" font-size="12">Collecting data: one point every 15 seconds…</text>`;return}
+  const L=56,R=12,T=10,B=22,x0=pts[0][0],x1=pts[pts.length-1][0];
+  const lines=[];
+  if(!hiddenSeries.has('all'))lines.push({c:'var(--ink)',w:2.2,p:pts});
+  keys.forEach((k,i)=>{if(sq.length>1&&!hiddenSeries.has(k))lines.push({c:sqc(k),w:1.5,p:sq.filter(r=>r[0]>=x0).map(r=>[r[0],r[i+1]])})});
+  const ys=lines.flatMap(l=>l.p.map(p=>p[1])).concat(0);let y0=Math.min(...ys),y1=Math.max(...ys);if(y1-y0<0.5){y1+=0.25;y0-=0.25}
+  const X=t=>L+(t-x0)/((x1-x0)||1)*(w-L-R),Y=v=>T+(1-(v-y0)/(y1-y0))*(h-T-B);
+  let g=niceTicks(y0,y1,4).map(v=>`<line x1="${L}" x2="${w-R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${L-6}" y="${Y(v)+4}" text-anchor="end" fill="var(--mute)" font-size="11" font-family="IBM Plex Mono, monospace">${v===0?'0':sgn(v,Math.abs(v)<10?1:0)}</text>`).join('');
+  g+=`<line x1="${L}" x2="${w-R}" y1="${Y(0)}" y2="${Y(0)}" stroke="var(--mute)" stroke-dasharray="4 4"/>`;
+  g+=`<text x="${L}" y="${h-6}" fill="var(--mute)" font-size="11">${hhmm(x0)}</text><text x="${w-R}" y="${h-6}" text-anchor="end" fill="var(--mute)" font-size="11">${hhmm(x1)}</text>`;
+  if(!hiddenSeries.has('all')){const last=pts[pts.length-1][1],col=last>=0?'var(--up)':'var(--down)';const d=pts.map((p,i)=>(i?'L':'M')+X(p[0]).toFixed(1)+' '+Y(p[1]).toFixed(1)).join('');g+=`<path d="${d} L${X(x1)} ${Y(0)} L${X(x0)} ${Y(0)} Z" fill="${col}" opacity=".08"/>`}
+  for(const l of lines.reverse()){if(l.p.length<2)continue;const d=l.p.map((p,i)=>(i?'L':'M')+X(p[0]).toFixed(1)+' '+Y(p[1]).toFixed(1)).join('');const e=l.p[l.p.length-1];
+    g+=`<path d="${d}" fill="none" stroke="${l.c}" stroke-width="${l.w}" stroke-linejoin="round"/><circle cx="${X(e[0])}" cy="${Y(e[1])}" r="3" fill="${l.c}"/>`}
+  svg.innerHTML=g;
+}
+$('pnlLegend').addEventListener('click',e=>{const b=e.target.closest('[data-series]');if(!b)return;const id=b.dataset.series;hiddenSeries.has(id)?hiddenSeries.delete(id):hiddenSeries.add(id);b.setAttribute('aria-pressed',String(!hiddenSeries.has(id)));if(last)pnlChart(last)});
+
+// ---- header, tiles
+function renderStatus(s,live){
+  const m=s.market;
+  put($('status'),`<span class="pill${live?'':' snap'}" id="mode"><i class="dot"></i>${live?'live':'snapshot '+esc(new Date(s.now).toLocaleString())}</span>`+
+   `<span>running ${dur(s.now-s.startedAt)}</span><span>evaluation #${s.evalCount} · next in ${live?nextEval(s):'—'}</span>`+
+   `<span>SOL $${f(s.solUsd||0,2)}</span><span>watching ${m.tracked} tokens</span>`+
+   `<span>RPC ${m.rpcHost?esc(m.rpcHost)+' ':''}${m.rpcMs} ms · ${m.rpcErrors} errors</span>`);
+}
+const nextEval=s=>{const x=Math.max(0,Math.round((s.nextEvalAt-s.now)/1000));return Math.floor(x/60)+':'+String(x%60).padStart(2,'0')};
+const TILES=['pnl','alive','closed','learn','top','rules'];
+function renderTiles(s){
+  const host=$('tiles');
+  if(!host.children.length)host.innerHTML=TILES.map(k=>`<div class="tile" data-k="${k}"><div class="k"></div><div class="v"></div><div class="s"></div></div>`).join('');
+  const t=s.totals,G=glossary(s);
+  const dead=s.dead||{closed:s.graveyard.reduce((a,x)=>a+x.closed,0),wins:s.graveyard.reduce((a,x)=>a+x.wins,0)};
+  const closed=s.agents.reduce((a,x)=>a+x.closed,0)+dead.closed,wins=s.agents.reduce((a,x)=>a+x.wins,0)+dead.wins;
+  const need=needOf(s),tested=s.agents.filter(a=>a.closed>=need),best=[...(tested.length?tested:s.agents)].sort((a,b)=>b.score-a.score)[0];
+  const T={
+   pnl:['Total paper P&amp;L',`<span class="${cls(t.pnl)}">${sgn(t.pnl,3)} SOL</span>`,`${s.solUsd?(t.pnl>=0?'+':'−')+'$'+f(Math.abs(t.pnl*s.solUsd),0)+' on paper · ':''}living ${sgn(t.livePnl,2)}, dead ${sgn(t.deadPnl,2)}`],
+   alive:['Agents alive',s.agents.length,`${t.born} born · ${t.dead} terminated`],
+   closed:['Closed trades',closed,`win rate ${closed?Math.round(wins/closed*100):0}% · ${s.agents.reduce((a,x)=>a+x.positions.length,0)} open now`],
+   learn:[term('Self-improvement',G.review),`${s.agents.reduce((a,x)=>a+(x.learn?.kept||0),0)+(s.dead?.kept||0)} kept`,`${s.agents.reduce((a,x)=>a+(x.learn?.reverted||0),0)+(s.dead?.reverted||0)} undone · ${s.agents.filter(x=>x.learn?.test).length} being tested · ${s.agents.reduce((a,x)=>a+(x.lessons||[]).length,0)} lessons held`],
+   top:[term('Top agent',`Highest score among agents with at least ${need} closed trades, so one or two lucky trades cannot put an agent here. If nobody has that many yet, it falls back to all agents.`),best?`<button type="button" data-open="${esc(best.name)}" aria-haspopup="dialog">${esc(best.name)}</button>`:'—',best?`<span class="${cls(best.roi)}">${pct(best.roi)}</span> · gen ${best.gen} · ${esc(s.squads[best.squad]?.label||'')}${tested.length?'':' · untested'}`:''],
+   rules:[term('Kill line',G.kill),`−${Math.round(s.cfg.KILL_DRAWDOWN*100)}%`,`${term('evaluation',G.evaluation)} every ${s.cfg.EVAL_MIN} min · champion +${s.cfg.REWARD_SOL} SOL`],
+  };
+  for(const el of host.children){const [k,v,x]=T[el.dataset.k];put(el.children[0],k);put(el.children[1],String(v));put(el.children[2],x)}
+}
+
+// ---- standings lanes (persistent rows, reordered in place)
+const rows=new Map();
+function learnLine(a){
+  const L=a.learn||{};
+  if(L.test)return `Testing <b>${esc(L.test.label)}</b> · ${L.test.since} of ${L.test.need} trades`;
+  return `Self-review in <b>${L.nextReviewIn??'—'}</b> trade${L.nextReviewIn===1?'':'s'} · ${L.kept||0} change${L.kept===1?'':'s'} kept, ${L.reverted||0} undone`;
+}
+function makeRow(a){
+  const li=document.createElement('li');li.className='agent';li.dataset.name=a.name;
+  li.innerHTML=`<div class="arow"><span class="rank" data-p="rank"></span><button type="button" class="aname" data-open="${esc(a.name)}" aria-haspopup="dialog">${esc(a.name)}</button><span class="badges" data-p="badges"></span><span class="roi" data-p="roi"></span></div>`+
+   `<div class="meta" data-p="meta"></div><svg class="spark" aria-hidden="true"></svg><div class="danger"><i></i></div><p class="fate" data-p="fate"></p><div class="poss" data-p="poss"></div><p class="learnline" data-p="learn"></p>`;
+  const P={};for(const el of li.querySelectorAll('[data-p]'))P[el.dataset.p]=el;
+  li.style.setProperty('--c',sqc(a.squad));
+  li._p=P;li._spark=li.querySelector('.spark');li._danger=li.querySelector('.danger');li._bar=li.querySelector('.danger i');
+  return li;
+}
+function updateRow(li,a,s,st,withSquad){
+  const P=li._p,[r,n]=st.rank.get(a.name),fx=st.fate.get(a.name),K=s.cfg.KILL_DRAWDOWN,need=st.need,eb=exBest(a);
+  put(P.rank,`${r}/${n}`);
+  const rt=`${ord(r)} of ${n} in ${s.squads[a.squad]?.label||a.squad}, by score`;if(P.rank.getAttribute('data-tip')!==rt)P.rank.setAttribute('data-tip',rt);
+  put(P.badges,`${a.crowns?`<span class="crown" title="squad champion ${a.crowns}×">♛${a.crowns>1?a.crowns:''}</span>`:''}${withSquad?`<span class="tag sqtag">${esc(s.squads[a.squad]?.label||a.squad)}</span>`:''}<span class="tag">gen ${a.gen}</span><span class="tag">${esc(a.style)}</span>${a.closed<need?`<span class="tag" title="Agents are judged only after ${need} closed trades">${a.closed}/${need} trades</span>`:''}`);
+  if(put(P.roi,pct(a.roi)))P.roi.className='roi '+cls(a.roi);
+  put(P.meta,`<span>score <b>${sgn(a.score,3)}</b></span><span>equity <b>${f(a.equity,3)}</b></span><span>W/L <b>${a.wins}/${a.losses}</b></span>${eb!==null?`<span data-tip="P&amp;L (SOL) if its single best closed trade is removed. If this is zero or negative, the profit came from one lucky trade.">without best trade <b class="${cls(eb)}">${sgn(eb,2)}</b></span>`:''}<span>max DD <b>${Math.round(a.maxDD*100)}%</b></span>${a.cost?`<span>fees <b>${f(a.fees,3)}</b></span>`:''}<span>age <b>${ago(a.bornAt)}</b></span>`);
+  const dd=Math.max(0,1-a.equity/a.capital),w=Math.min(100,dd/K*100).toFixed(1)+'%';
+  if(li._bar.style.width!==w)li._bar.style.width=w;
+  const dt=`Distance to the kill line: down ${Math.round(dd*100)}% of ${Math.round(K*100)}% allowed.`;
+  if(li._danger.getAttribute('data-tip')!==dt)li._danger.setAttribute('data-tip',dt);
+  const top=fx[0];
+  if(put(P.fate,`<b>${top.head}</b> ${esc(top.text)}${fx.length>1?' '+fx.slice(1).map(x=>esc(x.head)).join(' '):''}`))P.fate.className='fate f-'+top.kind;
+  put(P.poss,a.positions.map(p=>`<div class="pos"><span>${esc(p.sym)} <span class="mute">${p.venue==='curve'?Math.round(p.progress*100)+'% bonded':'PumpSwap'}${p.migrating?' · migrating':''}</span></span><span>${f(p.solIn,2)} → <span class="${cls(p.ret)}">${pct(p.ret,0)}</span> <span class="mute">${secs(p.heldS)}</span></span></div>`).join(''));
+  put(P.learn,learnLine(a));
+  spark(li._spark,a.eqHist,a.capital);
+}
+function placeRows(ol,list,s,st,withSquad,emptyText){
+  const want=new Set(list.map(a=>a.name));
+  for(const el of [...ol.children])if(el.className==='empty'?list.length>0:!want.has(el.dataset.name))el.remove(); // a row that moved group is re-attached below, not rebuilt
+  list.forEach((a,i)=>{
+    let li=rows.get(a.name);if(!li){li=makeRow(a);rows.set(a.name,li)}
+    if(ol.children[i]!==li)ol.insertBefore(li,ol.children[i]||null);
+    updateRow(li,a,s,st,withSquad);
+  });
+  let e=ol.querySelector('.empty');
+  if(!list.length&&!e){e=document.createElement('li');e.className='empty';ol.append(e)}
+  if(e)put(e,emptyText);
+}
+// ---- money, kept apart per group: what the tested agents hold, what the untested hold, what the terminated ones lost
+const sumBy=(list,k)=>list.reduce((x,a)=>x+(+a[k]||0),0);
+const moneyOf=list=>({n:list.length,cap:sumBy(list,'capital'),eq:sumBy(list,'equity'),pnl:sumBy(list,'pnl'),real:sumBy(list,'realized'),fees:sumBy(list,'fees')});
+function moneyLine(m){return `<b>${m.n}</b> agent${m.n===1?'':'s'} · started with <b>${f(m.cap,2)}</b> SOL · worth now <b>${f(m.eq,2)}</b> SOL · P&amp;L <b class="${cls(m.pnl)}">${sgn(m.pnl,3)}</b> SOL`}
+function renderMoney(s,st){
+  const tested=[...st.proven,...Object.values(st.rest).flat()],notProfit=Object.values(st.rest).flat();
+  const P=moneyOf(st.proven),T=moneyOf(notProfit),U=moneyOf(st.untested),all=moneyOf(s.agents);
+  const dead=s.dead||{pnl:s.graveyard.reduce((x,g)=>x+g.pnl,0),count:s.graveyard.length};
+  const cell=(c,k,tag,m,tip)=>`<div class="mcell" style="--c:${c}"><div class="mk"><span data-tip="${esc(tip)}" tabindex="0">${k}</span><span>${tag}</span></div><div class="mv">${f(m.eq,2)} <small class="mute">SOL</small></div>`+
+    `<div class="ml"><span>started with</span><b>${f(m.cap,2)} SOL</b></div><div class="ml"><span>profit or loss</span><b class="${cls(m.pnl)}">${sgn(m.pnl,3)} SOL${m.cap?` (${pct(m.pnl/m.cap)})`:''}</b></div>`+
+    `<div class="ml"><span>closed trades, net</span><b class="${cls(m.real)}">${sgn(m.real,3)} SOL</b></div><div class="ml"><span>fees paid</span><b>${f(m.fees,3)} SOL</b></div></div>`;
+  const deadCell=`<div class="mcell" style="--c:var(--down)"><div class="mk"><span data-tip="Agents that were shut down. Their losses stay in the total." tabindex="0">Terminated</span><span>${dead.count} agent${dead.count===1?'':'s'}</span></div><div class="mv ${cls(dead.pnl)}">${sgn(dead.pnl,2)} <small class="mute">SOL</small></div><div class="ml"><span>profit or loss, all time</span><b class="${cls(dead.pnl)}">${sgn(dead.pnl,3)} SOL</b></div></div>`;
+  put($('money'),cell('var(--up)','Profitable traders',`${P.n} agent${P.n===1?'':'s'}`,P,'Money held by living agents that are judged (enough closed trades) and ahead of their capital.')+
+    cell('#8a93ab','Tested, not profitable',`${T.n} agent${T.n===1?'':'s'}`,T,'Money held by living agents that are judged but not ahead of their capital.')+
+    cell('#6ea8fe','Untested',`${U.n} agent${U.n===1?'':'s'}`,U,'Money held by living agents with too few closed trades to judge. Kept apart so a lucky first trade does not look like skill.')+deadCell);
+  put($('moneyNote'),`Living money is split by group: <b>tested</b> agents (${tested.length}: ${f(P.eq+T.eq,2)} SOL worth, ${sgn(P.pnl+T.pnl,3)} SOL P&amp;L) and <b>untested</b> agents (${U.n}: ${f(U.eq,2)} SOL worth, ${sgn(U.pnl,3)} SOL P&amp;L). Living agents together are ${sgn(all.pnl,3)} SOL; with the terminated agents the total is ${sgn(all.pnl+dead.pnl,3)} SOL, the number in the first tile. Paper money only.`);
+  put($('provenMoney'),moneyLine(P));put($('untestedMoney'),moneyLine(U));
+}
+function renderGroups(s,st){
+  const C=s.cfg,G=glossary(s),need=st.need,focused=document.activeElement;
+  const alive=new Set(s.agents.map(a=>a.name));
+  for(const [n,li] of rows)if(!alive.has(n)){li.remove();rows.delete(n)}
+  put($('provenN'),st.proven.length?`(${st.proven.length})`:'');
+  put($('untestedN'),st.untested.length?`(${st.untested.length})`:'');
+  put($('provenNote'),`Living agents that are ahead of their starting capital after at least ${need} closed trades, ranked by ${term('score',G.score)}. Check “without best trade”: if it is zero or negative, the profit came from one lucky trade.`);
+  put($('untestedNote'),`Fewer than ${need} closed trades, too few for the engine to judge them. They may be waiting for a setup, or have one or two results, which can be luck either way. They cannot be cut for a negative score yet. ${C.UNTESTED_TARGET?`When one finishes testing it moves out, and a newcomer starts in the same squad, so each squad keeps at least ${C.UNTESTED_TARGET} untested (up to ${C.SQUAD_MAX} living agents per squad).`:''}`);
+  put($('standNote'),`The squad each agent belongs to still decides its fate: the number before the name is its place in the whole squad by score. At each ${term('evaluation',G.evaluation)} the squad leader earns +${C.REWARD_SOL} SOL and the last can be cut. Select an agent for its full record.`);
+  renderMoney(s,st);
+  placeRows($('proven'),st.proven,s,st,true,`No agent is ahead after ${need} or more closed trades yet.`);
+  placeRows($('untested'),st.untested,s,st,true,`Every living agent has at least ${need} closed trades.`);
+  const host=$('squads');
+  for(const [key,sq] of Object.entries(s.squads)){
+    let lane=host.querySelector(`.lane[data-sq="${key}"]`);
+    if(!lane){lane=document.createElement('section');lane.className='lane';lane.dataset.sq=key;lane.style.setProperty('--c',sqc(key));lane.setAttribute('aria-label',sq.label+', tested and not profitable');lane.innerHTML='<header class="lh"></header><ol class="alist"></ol>';host.append(lane)}
+    const all=st.lists[key]||[],list=st.rest[key]||[];
+    const pnl=all.reduce((a,x)=>a+x.pnl,0)+(s.dead?s.dead.bySquad?.[key]?.pnl||0:s.graveyard.filter(g=>g.squad===key).reduce((a,x)=>a+x.pnl,0));
+    const died=s.dead?.bySquad?.[key]?.count??s.graveyard.filter(g=>g.squad===key).length;
+    put(lane.firstChild,`<div class="r1"><b>${esc(sq.label)}</b><span class="num ${cls(pnl)}" data-tip="Profit and loss of the whole squad: every living agent plus every agent it has lost.">${sgn(pnl,3)} SOL</span></div><div class="r2">${list.length} tested, not profitable · ${all.length} alive in the squad · ${died} terminated</div>`);
+    placeRows(lane.lastChild,list,s,st,false,'Nobody in this squad is tested and losing right now.');
+  }
+  if(focused&&focused!==document.activeElement&&focused.isConnected&&focused.closest&&focused.closest('.agent'))focused.focus({preventScroll:true}); // a row that changed group keeps keyboard focus
+}
+
+// ---- token board
+function mini(px){
+  const v=(px||[]).map((y,i)=>[i,y]).filter(p=>p[1]!=null);if(v.length<2)return '<span class="mute">—</span>';
+  const ys=v.map(p=>p[1]),lo=Math.min(...ys),hi=Math.max(...ys),W=72,H=20;
+  const d=v.map(([i,y],k)=>(k?'L':'M')+(i/23*(W-2)+1).toFixed(1)+' '+(H-2-(y-lo)/((hi-lo)||1)*(H-4)).toFixed(1)).join('');
+  return `<svg class="mini" viewBox="0 0 ${W} ${H}" aria-hidden="true"><path d="${d}" fill="none" stroke="${ys[ys.length-1]>=ys[0]?'var(--up)':'var(--down)'}" stroke-width="1.4"/></svg>`;
+}
+function renderBoard(s,byName){
+  const B=s.board,G=glossary(s);
+  if(!B){put($('board'),'<tbody><tr><td class="mute">This engine version does not send the token board.</td></tr></tbody>');put($('boardNote'),'');return}
+  put($('boardNote'),`${B.length} of ${s.market.tracked} watched: tokens agents hold or are buying first, then the most active.`);
+  const chip=(n,buy)=>{const a=byName.get(n);return `<button type="button" class="chip${buy?' buying':''}" style="--c:${sqc(a?.squad)}" data-open="${esc(n)}" aria-haspopup="dialog" title="${buy?'buying now':'holding'}">${esc(n)}${buy?' buying':''}</button>`};
+  put($('board'),`<thead><tr><th>Token</th><th>Stage</th><th class="r">Mcap SOL</th><th class="r">${term('1 min',G.momentum)}</th><th class="r">${term('Net inflow',G.inflow)}</th><th class="r">Off high</th><th class="r">Age</th><th>Last 5 min</th><th>Agents</th></tr></thead><tbody>`+
+   (B.map(t=>`<tr><td><b>${esc(t.sym)}</b> <span class="venue num">${esc(t.mint.slice(0,4))}…</span></td>`+
+    `<td>${t.migrating?'<span class="mute">migrating to PumpSwap…</span>':t.venue==='curve'?`<span class="bond" aria-hidden="true"><i style="width:${Math.round(t.progress*100)}%"></i></span><span class="num">${Math.round(t.progress*100)}%</span> <span class="mute">bonded</span>`:'<span class="mute">PumpSwap pool</span>'}</td>`+
+    `<td class="r num">${f(t.mcap,0)}</td><td class="r num ${cls(t.mom60)}">${pct(t.mom60,0)}</td><td class="r num ${cls(t.inflow60)}">${sgn(t.inflow60,1)}</td>`+
+    `<td class="r num">${t.fromAth>0.02?'−'+Math.round(t.fromAth*100)+'%':'<span class="mute">at high</span>'}</td><td class="r num">${secs(t.ageS)}</td><td>${mini(t.px)}</td>`+
+    `<td>${t.held.map(n=>chip(n,false)).join('')}${t.buying.map(n=>chip(n,true)).join('')}${t.held.length||t.buying.length?'':'<span class="mute">—</span>'}</td></tr>`).join('')||'<tr><td colspan="9" class="mute">No priced tokens yet: the launch feed and GeckoTerminal are still filling the list.</td></tr>')+'</tbody>');
+}
+
+// ---- lifelines: one bar per agent from birth to death, ticks to parents
+function renderTree(s){
+  const host=$('tree'),w=host.clientWidth||800;
+  if(!changed('tree',[w,s.graveyard.length,s.graveyard.length?s.graveyard[s.graveyard.length-1].diedAt:0,s.agents.map(a=>a.name).join(),Math.floor(s.now/60000)].join('|')))return;
+  const all=[...s.graveyard.map(g=>({...g,dead:true})),...s.agents.map(a=>({...a,dead:false,diedAt:s.now}))];
+  if(!all.length){host.innerHTML='';return}
+  const t0=Math.min(...all.map(a=>a.bornAt)),t1=s.now,X=t=>4+(t-t0)/((t1-t0)||1)*(w-8);
+  const RH=17,BH=12,pos=new Map();let y=0,g='';
+  for(const [key,sq] of Object.entries(s.squads)){
+    const items=all.filter(a=>a.squad===key).sort((a,b)=>a.bornAt-b.bornAt),lanes=[];
+    y+=16;g+=`<text x="4" y="${y-4}" fill="${sqc(key)}" font-size="12" font-weight="600">${esc(sq.label)}</text>`;
+    for(const a of items){let i=lanes.findIndex(e=>e<=a.bornAt);if(i<0){i=lanes.length;lanes.push(0)}lanes[i]=a.diedAt+1000;pos.set(a.name,{a,y:y+i*RH,c:sqc(key)})}
+    y+=Math.max(1,lanes.length)*RH+8;
+  }
+  let links='',bars='';
+  for(const {a,y:yy,c} of pos.values()){
+    const x0=X(a.bornAt),x1=Math.max(x0+3,X(a.diedAt)),bw=x1-x0;
+    for(const p of a.parents||[]){const P=pos.get(p);if(P)links+=`<line x1="${x0}" x2="${x0}" y1="${P.y+BH/2}" y2="${yy+BH/2}" stroke="${c}" stroke-opacity=".55"/><circle cx="${x0}" cy="${P.y+BH/2}" r="2" fill="${c}"/>`}
+    const tt=`${a.name} · gen ${a.gen} · ${a.dead?'lived '+dur(a.diedAt-a.bornAt)+' · '+a.cause:'alive '+dur(s.now-a.bornAt)} · ROI ${pct(a.roi)} over ${a.closed} trades${a.parents&&a.parents.length?' · parents '+a.parents.join(' × '):''}`;
+    bars+=`<g data-open="${esc(a.name)}"><title>${esc(tt)}</title><rect x="${x0}" y="${yy}" width="${bw}" height="${BH}" rx="2" fill="${c}" fill-opacity="${a.dead?.28:.9}"/>`+
+     (a.dead?`<line x1="${x1}" x2="${x1}" y1="${yy-1}" y2="${yy+BH+1}" stroke="var(--down)" stroke-width="2"/>`:'')+
+     (bw>44?`<text x="${a.dead?x0+4:x1-4}" y="${yy+BH-2.5}" font-size="10" font-family="IBM Plex Mono, monospace" text-anchor="${a.dead?'start':'end'}" fill="${a.dead?'var(--ink)':'#0f1420'}" fill-opacity="${a.dead?.75:1}">${esc(a.name)}</text>`:'')+`</g>`;
+  }
+  y+=4;g+=links+bars+`<text x="4" y="${y+10}" fill="var(--mute)" font-size="11">${hhmm(t0)}</text><text x="${w-4}" y="${y+10}" text-anchor="end" fill="var(--mute)" font-size="11">now ${hhmm(t1)}</text>`;
+  host.innerHTML=`<svg viewBox="0 0 ${w} ${y+16}" height="${y+16}" role="img" aria-label="Lifelines of ${pos.size} agents; the graveyard table below lists the terminated ones">${g}</svg>`;
+}
+
+// ---- costs and fee market (unchanged content)
+const sol=x=>x>=0.01?f(x,3):x>=0.0001?f(x,5):f(x,7);
+function renderCosts(s){
+  const F=s.fees;if(!F){put($('costs'),'<tr><td class="mute">This engine version does not report costs.</td></tr>');put($('feemkt'),'');return}
+  const c=F.cost,fees=c.dex+c.platform+c.base+c.pri+c.tip+(c.accounts||0);
+  const amm=s.cfg.AMM_FEE?(s.cfg.AMM_FEE*100).toFixed(2)+'%':'1.25% → 0.30% by market cap';
+  const rows=[['DEX fees','pump.fun curve '+(s.cfg.CURVE_FEE*100).toFixed(2)+'% · PumpSwap '+amm,c.dex],
+   ['Platform fee',s.cfg.PLATFORM_FEE?(s.cfg.PLATFORM_FEE*100).toFixed(2)+'% per trade':'none (own bot)',c.platform],
+   ['Priority fees','compute-unit price × limit',c.pri],['Jito tips',s.cfg.JITO?'paid only when a transaction lands':'off',c.tip],
+   ['Network base fee',s.cfg.BASE_FEE_LAMPORTS+' lamports per signature',c.base],
+   ['Account setup',s.cfg.ACCT_RENT?'pump.fun volume tracker, once per agent per program ('+s.cfg.ACCT_RENT+' SOL)':'',c.accounts||0],
+   ['Failed transactions','slippage exceeded: base + priority, already counted above',c.failed]];
+  put($('costs'),'<thead><tr><th>Cost</th><th></th><th class="r">SOL</th></tr></thead><tbody>'+rows.map(([k,d,v])=>`<tr><td>${k}</td><td class="mute">${d}</td><td class="r num">${sol(v)}</td></tr>`).join('')+
+   `<tr><td><b>Fees paid</b></td><td class="mute">${s.solUsd?'≈ $'+f(fees*s.solUsd,2)+' on paper':''}</td><td class="r num"><b>${sol(fees)}</b></td></tr>`+
+   `<tr><td>Slippage: price impact</td><td class="mute">own trade moving the price (inside the fill)</td><td class="r num">${sol(c.impact)}</td></tr>`+
+   `<tr><td>Slippage: price moved before landing</td><td class="mute">decision quote vs fill (negative = moved in our favour)</td><td class="r num">${sgn(c.drift,4)}</td></tr>`+
+   `<tr><td>Transactions</td><td class="mute" colspan="2">${c.sent} sent · ${c.landed} filled · ${c.failedN} failed on slippage · ${c.expired} order${c.expired===1?'':'s'} never landed</td></tr></tbody>`);
+  const P=F.pri,T=F.tip,u=F.rpcUsage,age=t=>t?ago(t)+' ago':'not yet';
+  const cu=x=>x>=1e6?f(x/1e6,1)+'M':x>=1e3?Math.round(x/1e3)+'k':Math.round(x);
+  put($('feemkt'),
+   `<div class="row"><span>Priority fee (µ-lamports / CU)<small>${esc(F.priSrc)} · ${age(F.priAt)} · ${s.cfg.CU_CURVE/1000}k CU curve, ${s.cfg.CU_AMM/1000}k CU PumpSwap</small></span><b>${cu(P.low)} / ${cu(P.medium)} / ${cu(P.high)} / ${cu(P.veryHigh)}</b></div>`+
+   `<div class="row"><span>Jito tip, landed percentiles 25/50/75/95/99 (SOL)<small>${esc(F.tipSrc)} · ${age(F.tipAt)}${F.tipErr&&F.tipSrc==='default'?' · '+esc(F.tipErr):''}</small></span><b>${[T.p25,T.p50,T.p75,T.p95,T.p99].map(x=>sol(x)).join(' / ')}</b></div>`+
+   (()=>{const m=s.market;if(m.wsHost===undefined&&!m.wsNew)return '';const on=!!m.wsHost;
+     return `<div class="row"><span>Launch feed (WebSocket)<small>${on?'live on '+esc(m.wsHost):'reconnecting'+(m.wsLastError?' · '+esc(m.wsLastError):'')} · ${m.wsLagMs?'≈'+(m.wsLagMs/1000).toFixed(1)+' s after the chain · ':''}${(m.wsMayhem||0).toLocaleString()} mayhem-mode launches traded like any other coin (${(m.mayhemTracked||0).toLocaleString()} tracked now) · ${(m.wsSkipQuote||0).toLocaleString()} non-SOL launches skipped · GeckoTerminal stays on as a backup</small></span><b>${(m.wsNew||0).toLocaleString()} launches · ${m.wsMigr||0} migrations</b></div>`})()+
+   `<div class="row"><span>Token-account rent<small>paid on each buy, refunded when the sell closes the account</small></span><b>${s.cfg.ATA_RENT} SOL</b></div>`+
+   (u&&u.own?`<div class="row"><span>Your RPC (${esc(u.own.host)})<small>${u.own.budget?(u.own.capped?'at the hourly cap: extra calls go to the free endpoint':'capped at '+u.own.budget.toLocaleString()+' calls/h ≈ '+(u.own.budget*720/1e6).toFixed(2)+'M a month'):'no cap set'}</small></span><b>${u.own.lastHour.toLocaleString()} in the last hour · ~${(u.own.perMonth/1e6).toFixed(2)}M/month</b></div>`:'')+
+   (u?`<div class="row"><span>All RPC calls${s.market.rpcHost?' (last: '+esc(s.market.rpcHost)+')':''}<small>${u.minutes?'rate over the last '+u.minutes+' min, projected to 30 days':'measuring…'} · ${u.total} since start</small></span><b>${u.minutes?u.perHour.toLocaleString()+'/h · ~'+(u.perMonth/1e6).toFixed(2)+'M/month':'—'}</b></div>`:''));
+}
+
+// ---- feeds and graveyard
+function renderFeeds(s){
+  const tr=s.trades,ev=s.events;
+  if(changed('tape',tr.length+'|'+(tr.length?tr[tr.length-1].t+tr[tr.length-1].side:'')))
+    $('tape').innerHTML=[...tr].reverse().slice(0,150).map(x=>`<div><span class="mute">${hhmm(x.t)}</span><span class="side-${x.side}">${x.side}</span><span><span data-open="${esc(x.agent)}">${esc(x.agent)}</span> ${esc(x.sym)} <span class="mute">${esc(x.reason)}</span></span><span class="${x.side==='FAIL'?'down':x.pnl===undefined?'':cls(x.pnl)}" title="${x.fee!==undefined?'transaction fees '+x.fee+' SOL':''}">${x.side==='FAIL'?'−'+f(x.fee||0,4):x.pnl===undefined?f(x.sol,2)+' SOL':sgn(x.pnl,3)}</span></div>`).join('')||'<span class="mute">No trades yet. Agents are waiting for setups that match their genomes.</span>';
+  if(changed('log',ev.length+'|'+(ev.length?ev[ev.length-1].t+ev[ev.length-1].text:'')))
+    $('log').innerHTML=[...ev].reverse().filter(e=>e.type!=='info'||/graduated|started|resumed|stopped/.test(e.text)).slice(0,150).map(e=>`<div class="ev"><span class="mute">${hhmm(e.t)}</span><span class="k-${e.type}">${e.agent?`<span data-open="${esc(e.agent)}">${esc(e.agent)}</span> `:''}${esc(e.text)}</span></div>`).join('');
+  const gy=s.graveyard;
+  if(changed('grave',gy.length+'|'+(gy.length?gy[gy.length-1].name+gy[gy.length-1].diedAt:'')+'|'+Object.keys(s.squads).join()))
+    $('grave').innerHTML='<thead><tr><th>Agent</th><th>Squad</th><th class="r">Gen</th><th class="r">Lived</th><th class="r">Trades</th><th class="r">Win %</th><th class="r">ROI</th><th class="r">P&amp;L SOL</th><th class="r">Changes kept / undone</th><th>Cause of death</th></tr></thead><tbody>'+
+     ([...gy].reverse().slice(0,120).map(g=>`<tr><td class="num"><button type="button" class="linkbtn" data-open="${esc(g.name)}" aria-haspopup="dialog">${esc(g.name)}</button></td><td>${esc(s.squads[g.squad]?.label||g.squad)}</td><td class="r num">${g.gen}</td><td class="r num">${dur(g.diedAt-g.bornAt)}</td><td class="r num">${g.closed}</td><td class="r num">${g.closed?Math.round(g.wins/g.closed*100):0}</td><td class="r num ${cls(g.roi)}">${pct(g.roi)}</td><td class="r num ${cls(g.pnl)}">${sgn(g.pnl,3)}</td><td class="r num">${g.learn?`${g.learn.kept} / ${g.learn.reverted}`:'—'}</td><td class="wrapcell">${esc(g.cause)}</td></tr>`).join('')||'<tr><td colspan="10" class="mute">Nobody has been terminated yet.</td></tr>')+'</tbody>';
+}
+
+// ---- agent drawer
+const drawer=$('drawer'),scrim=$('scrim');
+let dName=null,opener=null,dRows=[];
+function findAgent(s,name){
+  const a=s.agents.find(x=>x.name===name);if(a)return {a,alive:true};
+  const g=[...s.graveyard].reverse().find(x=>x.name===name);return g?{a:g,alive:false}:null;
+}
+function setInert(on){for(const el of document.body.children)if(el!==drawer&&el!==tip&&el.tagName!=='SCRIPT'&&el.tagName!=='STYLE')el.inert=on}
+function openAgent(name,from){
+  if(!last||!findAgent(last,name))return;
+  if(!dName)opener=from||document.activeElement;
+  dName=name;sigs.delete('dChart');
+  drawer.hidden=false;scrim.hidden=false;setInert(true);document.documentElement.classList.add('locked');
+  renderDrawer(last);$('dBody').scrollTop=0;
+  try{history.replaceState(null,'','#agent='+encodeURIComponent(name))}catch{}
+  $('dClose').focus();
+}
+function closeDrawer(){
+  if(!dName)return;
+  const name=dName;dName=null;drawer.hidden=true;scrim.hidden=true;setInert(false);document.documentElement.classList.remove('locked');hideTip();
+  try{history.replaceState(null,'',location.pathname+location.search)}catch{}
+  const back=opener&&opener.isConnected&&!opener.closest('[inert]')?opener:document.querySelector(`.agent[data-name="${CSS.escape(name)}"] .aname`);
+  if(back)back.focus();opener=null;
+}
+$('dClose').onclick=closeDrawer;scrim.onclick=closeDrawer;
+$('dPrev').onclick=()=>{const i=dRows.indexOf(dName);if(i>0)openAgent(dRows[i-1])};
+$('dNext').onclick=()=>{const i=dRows.indexOf(dName);if(i>=0&&i<dRows.length-1)openAgent(dRows[i+1])};
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'){if(tipFor){hideTip();return}if(dName){e.preventDefault();closeDrawer()}}
+  if(e.key==='Tab'&&dName){ // keep Tab inside the open drawer (the page behind it is inert)
+    const items=[...drawer.querySelectorAll('button:not([disabled]),summary,[tabindex="0"]')].filter(el=>el.offsetParent!==null);
+    if(!items.length)return;
+    const first=items[0],lastEl=items[items.length-1],a=document.activeElement;
+    if(e.shiftKey&&(a===first||!drawer.contains(a))){e.preventDefault();lastEl.focus()}
+    else if(!e.shiftKey&&(a===lastEl||!drawer.contains(a))){e.preventDefault();first.focus()}
+  }
+});
+document.addEventListener('click',e=>{
+  const o=e.target.closest('[data-open]');if(o){e.preventDefault();openAgent(o.dataset.open,o.tagName==='BUTTON'?o:null);return}
+  const row=e.target.closest('.agent');if(row&&!e.target.closest('a,button,summary,input,select'))openAgent(row.dataset.name,row.querySelector('.aname'));
+});
+
+function equityChart(svg,a,s){
+  const pts=a.eqHist||[],mine=s.trades.filter(x=>x.agent===a.name);
+  const w=svg.clientWidth||600,h=230;
+  if(!changed('dChart',[a.name,w,pts.length,pts.length?pts[pts.length-1].join():'',mine.length,a.capital].join('|')))return;
+  svg.setAttribute('viewBox',`0 0 ${w} ${h}`);
+  if(pts.length<2){svg.innerHTML=`<text x="14" y="${h/2}" fill="var(--mute)" font-size="12">Collecting equity samples (one every 15 seconds)…</text>`;put($('dKey'),'');return}
+  const K=s.cfg.KILL_DRAWDOWN,cap=a.capital,kill=cap*(1-K),L=58,R=14,T=14,B=24;
+  const x0=pts[0][0],x1=pts[pts.length-1][0];
+  let lo=Math.min(cap,...pts.map(p=>p[1])),hi=Math.max(cap,...pts.map(p=>p[1]));const span=Math.max(hi-lo,cap*.03);
+  const showKill=lo-kill<=span*1.5;if(showKill)lo=Math.min(lo,kill);
+  const pad=(hi-lo)*.08;lo-=pad;hi+=pad;
+  const X=t=>L+(t-x0)/((x1-x0)||1)*(w-L-R),Y=v=>T+(1-(v-lo)/((hi-lo)||1))*(h-T-B);
+  const eqAt=t=>{let j=0;while(j+1<pts.length&&pts[j+1][0]<=t)j++;const p=pts[j],q=pts[j+1];return q&&q[0]>p[0]?p[1]+(q[1]-p[1])*(t-p[0])/(q[0]-p[0]):p[1]};
+  const mono='font-family="IBM Plex Mono, monospace"';
+  let g=`<line x1="${L}" x2="${w-R}" y1="${Y(cap)}" y2="${Y(cap)}" stroke="var(--mute)" stroke-dasharray="4 4"/><text x="${L-6}" y="${Y(cap)+4}" text-anchor="end" fill="var(--mute)" font-size="11" ${mono}>${f(cap,2)}</text>`;
+  if(showKill)g+=`<line x1="${L}" x2="${w-R}" y1="${Y(kill)}" y2="${Y(kill)}" stroke="var(--down)" stroke-width="1.5" stroke-dasharray="6 4"/><text x="${L-6}" y="${Y(kill)+4}" text-anchor="end" fill="var(--down)" font-size="11" ${mono}>${f(kill,2)}</text><text x="${w-R-4}" y="${Y(kill)-5}" text-anchor="end" fill="var(--down)" font-size="11">kill line −${Math.round(K*100)}%</text>`;
+  const ymax=Math.max(...pts.map(p=>p[1]));
+  if(Y(ymax)<Y(cap)-14)g+=`<text x="${L-6}" y="${Y(ymax)+4}" text-anchor="end" fill="var(--mute)" font-size="11" ${mono}>${f(ymax,2)}</text>`;
+  g+=`<text x="${L}" y="${h-7}" fill="var(--mute)" font-size="11">${hhmm(x0)}</text><text x="${w-R}" y="${h-7}" text-anchor="end" fill="var(--mute)" font-size="11">${hhmm(x1)}</text>`;
+  const d=pts.map((p,i)=>(i?'L':'M')+X(p[0]).toFixed(1)+' '+Y(p[1]).toFixed(1)).join('');
+  const c=sqc(a.squad);
+  g+=`<path d="${d} L${X(x1)} ${Y(lo)} L${X(x0)} ${Y(lo)} Z" fill="${c}" opacity=".07"/><path d="${d}" fill="none" stroke="${c}" stroke-width="2" stroke-linejoin="round"/>`;
+  let nB=0,nS=0,nF=0;
+  for(const x of mine){
+    if(x.t<x0||x.t>x1+20e3)continue;
+    const cx=X(Math.min(x.t,x1)),cy=Y(eqAt(x.t));
+    const tt=`${hhmm(x.t)} ${x.side} ${x.sym}: ${x.side==='SELL'?sgn(x.pnl,3)+' SOL ('+pct(x.ret,0)+'), '+x.reason:x.side==='BUY'?f(x.sol,3)+' SOL in, '+x.reason:x.reason}`;
+    if(x.side==='BUY'){nB++;g+=`<g><title>${esc(tt)}</title><path d="M${cx} ${cy+5} l-5 9 h10 z" fill="var(--ink)" fill-opacity=".85"/></g>`}
+    else if(x.side==='SELL'){nS++;g+=`<g><title>${esc(tt)}</title><circle cx="${cx}" cy="${cy}" r="4.5" fill="${x.pnl>=0?'var(--up)':'var(--down)'}" stroke="var(--panel)" stroke-width="1.5"/></g>`}
+    else{nF++;g+=`<g><title>${esc(tt)}</title><path d="M${cx-4} ${cy-14} l8 8 M${cx+4} ${cy-14} l-8 8" stroke="var(--down)" stroke-width="2"/></g>`}
+  }
+  svg.innerHTML=g;
+  const ic={buy:'<svg width="12" height="11"><path d="M6 1 l-5 9 h10 z" fill="var(--ink)"/></svg>',win:'<svg width="10" height="10"><circle cx="5" cy="5" r="4.5" fill="var(--up)"/></svg>',loss:'<svg width="10" height="10"><circle cx="5" cy="5" r="4.5" fill="var(--down)"/></svg>',fail:'<svg width="10" height="10"><path d="M1 1l8 8M9 1l-8 8" stroke="var(--down)" stroke-width="2"/></svg>',cap:'<svg width="18" height="4"><line x1="0" x2="18" y1="2" y2="2" stroke="var(--mute)" stroke-dasharray="4 3"/></svg>',kill:'<svg width="18" height="4"><line x1="0" x2="18" y1="2" y2="2" stroke="var(--down)" stroke-width="1.5" stroke-dasharray="5 3"/></svg>'};
+  put($('dKey'),`<span>${ic.buy}buy (${nB})</span><span>${ic.win}${ic.loss} sell, win or loss (${nS})</span>${nF?`<span>${ic.fail}failed sell (${nF})</span>`:''}<span>${ic.cap}capital ${f(cap,2)} SOL</span>`+
+   (showKill?`<span>${ic.kill}kill line ${f(kill,2)} SOL</span>`:`<span>${ic.kill}kill line ${f(kill,2)} SOL is off the chart, ${f(Math.min(...pts.map(p=>p[1]))-kill,2)} SOL below the lowest point</span>`)+
+   `<span>Markers cover the last ${s.trades.length} trades of the whole arena; samples every 15 s.</span>`);
+}
+const QC={'good decision, good outcome':'gg','bad decision, good outcome':'bg','good decision, bad outcome':'gb','bad decision, bad outcome':'bb','forced exit':'fx'};
+const KIND={review:'Self-review',risk:'Risk',adapt:'Adapting',note:'Note'};
+function tradeItem(e){
+  return `<details class="tr" data-ref="${e.ref??e.id}"><summary><span class="mute num">${hhmm(e.t).slice(0,5)}</span><b>${esc(e.sym)}</b><span class="num ${cls(e.ret)}">${pct(e.ret,0)}</span><span class="num ${cls(e.pnl)}">${sgn(e.pnl,3)}</span><span class="why mute">${esc(e.reason)} after ${secs(e.heldS)}</span><span class="q ${QC[e.quad]||'gb'}">${esc(e.quad)}</span></summary>`+
+   `<div class="pm"><div>${esc(e.text)}</div>${e.setup?`<div class="mute">Setup: ${esc(e.setup)}.</div>`:''}<div class="mute">Best ${pct(e.mfe,0)}, worst ${pct(e.mae,0)} while held.</div>${e.exec?`<div class="mute">${esc(e.exec)}</div>`:''}`+
+   (e.after?`<div>After exit: ${esc(e.after)}</div>`:e.watching?`<div class="mute">After exit: watching the price for 2 minutes…</div>`:'')+(e.next?`<div class="mute">${esc(e.next)}</div>`:'')+`</div></details>`;
+}
+function jEntry(e){return `<div class="je k-${esc(e.kind)}"><div class="h"><span class="mute">${hhmm(e.t)}</span> <b>${KIND[e.kind]||esc(e.kind)}</b></div><div>${esc(e.text)}</div>${(e.notes||[]).map(n=>`<div class="mute">· ${esc(n)}</div>`).join('')}</div>`}
+function fam(s,name){
+  const x=findAgent(s,name);
+  if(!x)return `<span class="mute num">${esc(name)}</span> <span class="mute">no longer listed (the graveyard keeps the last 120)</span>`;
+  const a=x.a;return `<button type="button" class="linkbtn num" data-open="${esc(name)}">${esc(name)}</button> <span class="mute">gen ${a.gen} · ${x.alive?'alive, ROI '+pct(a.roi):'died after '+dur(a.diedAt-a.bornAt)+': '+esc(a.cause)}</span>`;
+}
+function renderDrawer(s){
+  if(!dName)return;
+  const x=findAgent(s,dName);
+  if(!x){put($('dFate'),'<p>This agent is no longer listed.</p>');return}
+  const a=x.a,C=s.cfg,G=glossary(s),st=standings(s);
+  drawer.style.setProperty('--c',sqc(a.squad));
+  const grp=x.alive?st.group.get(a.name):null;
+  put($('dTitle'),esc(a.name));
+  put($('dSub'),`${esc(s.squads[a.squad]?.label||a.squad)} · ${term('generation',G.gen)} ${a.gen} · ${esc(a.style==='Bred'?'bred from '+a.parents.join(' × '):a.style==='Random'?'random genome':a.style+' archetype')} · ${x.alive?'born '+ago(a.bornAt)+' ago':'terminated'}${x.alive&&grp?` · <b>${grp.label}${grp.id==='untested'?` (${a.closed}/${st.need} trades)`:''}</b>`:''}`);
+  dRows=grp?grp.names:[];
+  const i=dRows.indexOf(a.name);$('dPrev').disabled=!(i>0);$('dNext').disabled=!(i>=0&&i<dRows.length-1);
+  // standing
+  if(x.alive){
+    const fx=st.fate.get(a.name)||[],[r,n]=st.rank.get(a.name)||[0,0],top=fx[0]||{kind:'mid'};
+    $('dFate').className='dfate f-'+top.kind;
+    put($('dFate'),`<p><b>${ord(r)} of ${n} in ${esc(s.squads[a.squad].label)}.</b> ${fx.map(y=>`<b>${y.head}</b> ${esc(y.text)}`).join(' ')}</p>`+
+     `<p>${term('Score',G.score)} ${sgn(a.score,3)} = P&amp;L ${sgn(a.equity-a.capital,3)} SOL ÷ ${C.START_SOL} SOL start − ½ × max ${term('drawdown',G.drawdown)} ${Math.round(a.maxDD*100)}%. Next evaluation in ${nextEval(s)}.</p>`);
+  } else {
+    $('dFate').className='dfate f-dead';
+    put($('dFate'),`<p><b>Terminated ${hhmm(a.diedAt)}:</b> ${esc(a.cause)}.</p><p>Lived ${dur(a.diedAt-a.bornAt)}. Its journal and equity curve are not kept after death; the record below is its final state.</p>`);
+  }
+  const dd=Math.max(0,1-a.equity/a.capital);
+  const eb=exBest(a);
+  put($('dNums'),[['Equity',f(a.equity,3)+' SOL'],['ROI',`<span class="${cls(a.roi)}">${pct(a.roi)}</span>`],['P&amp;L',`<span class="${cls(a.pnl)}">${sgn(a.pnl,3)}</span>`],['Wins / losses',`${a.wins} / ${a.losses}`],
+   ...(eb!==null?[[term('Without best trade','Realized P&L (SOL) if its single best closed trade is removed. Zero or negative means the profit came from one lucky trade.'),`<span class="${cls(eb)}">${sgn(eb,3)}</span>`]]:[]),
+   [term('Max drawdown',G.drawdown),Math.round(a.maxDD*100)+'%'],[term('From kill line',G.kill),x.alive?`${Math.round(dd*100)}% of ${Math.round(C.KILL_DRAWDOWN*100)}%`:'—'],['Fees paid',f(a.fees,4)],['Champion',a.crowns?`♛ ${a.crowns}×`:'not yet']]
+   .map(([k,v])=>`<div><span>${k}</span><b>${v}</b></div>`).join(''));
+  // equity chart
+  const sv=$('dChart');sv.parentNode.hidden=!x.alive;if(x.alive)equityChart(sv,a,s);
+  // positions
+  $('dPosWrap').hidden=!x.alive||!a.positions.length;
+  if(x.alive)put($('dPos'),a.positions.length?`<div class="wrap"><table><thead><tr><th>Token</th><th>Where</th><th class="r">SOL in</th><th class="r">Now worth</th><th class="r">Return</th><th class="r">Held</th></tr></thead><tbody>${a.positions.map(p=>`<tr><td><b>${esc(p.sym)}</b></td><td>${p.venue==='curve'?Math.round(p.progress*100)+'% '+term('bonded',G.bonded):'PumpSwap'}${p.migrating?' · migrating':''}</td><td class="r num">${f(p.solIn,3)}</td><td class="r num">${f(p.value,3)}</td><td class="r num ${cls(p.ret)}">${pct(p.ret,1)}</td><td class="r num">${secs(p.heldS)}</td></tr>`).join('')}</tbody></table></div>`:'');
+  // trades with post-mortems (keep open ones open)
+  const J=a.journal||[],tj=J.filter(e=>e.kind==='trade').reverse(),oj=J.filter(e=>e.kind!=='trade').reverse();
+  const dT=$('dTrades'),openRefs=new Set([...dT.querySelectorAll('details[open]')].map(d=>d.dataset.ref));
+  if(put(dT,!x.alive?'<p class="mute">Trade post-mortems live in the journal, which is not kept after death. The trade tape above still lists its recent fills.</p>':tj.length?`<div class="tl">${tj.map(tradeItem).join('')}</div><p class="sub" style="margin-top:6px">Showing the ${tj.length} most recent closed trades (the snapshot carries the last ${J.length} journal entries). ${a.closed} trades closed in total.</p>`:'<p class="mute">No closed trades yet.</p>'))
+    for(const d of dT.querySelectorAll('details'))if(openRefs.has(d.dataset.ref))d.open=true;
+  // learning
+  const les=a.lessons||[];
+  put($('dLearn'),`<p class="learnline" style="margin-bottom:8px">${x.alive?learnLine(a):`${a.learn?.kept||0} changes kept, ${a.learn?.reverted||0} undone over ${a.learn?.reviews||0} reviews.`}</p>`+
+   (les.length?`<div class="lessons">${les.map(l=>`<div>${esc(l.text)}${l.inherited?` <span class="mute">(inherited from ${esc(l.src)})</span>`:''}</div>`).join('')}</div>`:'<p class="mute" style="margin-bottom:8px">No lessons yet.</p>')+
+   (oj.length?`<div class="jlist">${oj.map(jEntry).join('')}</div>`:''));
+  // genome against squad range
+  const R=s.genes?.[a.squad]||{},mates=s.agents.filter(y=>y.squad===a.squad&&y.name!==a.name);
+  put($('dGenes'),Object.entries(R).filter(([k])=>a.genes[k]!==undefined).map(([k,[lo,hi]])=>{
+    const P=v=>(clamp((v-lo)/((hi-lo)||1),0,1)*100).toFixed(1);
+    return `<div class="gene"><span>${term(GL[k]||k,GD[k]||'')}</span><span class="glo">${gv(k,lo)}</span><span class="track">${mates.map(m=>m.genes[k]===undefined?'':`<i style="left:${P(m.genes[k])}%" title="${esc(m.name)}: ${gv(k,m.genes[k])}"></i>`).join('')}<b style="left:${P(a.genes[k])}%"></b></span><span class="ghi">${gv(k,hi)}</span><span class="gv">${gv(k,a.genes[k])}</span></div>`}).join('')||'<p class="mute">This engine version does not send the gene ranges.</p>');
+  // costs
+  const c=a.cost;
+  put($('dCost'),c?`<div class="wrap"><table><tbody>`+[['DEX and platform fees',c.dex+c.platform],['Network base fees',c.base],['Priority fees',c.pri],['Jito tips',c.tip],['Account setup',c.accounts||0],['Failed transactions (inside the lines above)',c.failed],['Price impact of its own trades',c.impact],['Price moved before landing',c.drift]]
+    .map(([k,v])=>`<tr><td>${k}</td><td class="r num">${k.startsWith('Price moved')?sgn(v,5):sol(v)}</td></tr>`).join('')+
+    `<tr><td>Transactions</td><td class="r">${c.sent} sent · ${c.landed} filled · ${c.failedN} failed · ${c.expired} never landed</td></tr>`+
+    (a.txNow?`<tr><td>Per transaction now, at ${term('fee level',G.fee)} ${gv('speed',a.genes.speed)}</td><td class="r num">${f(a.txNow.total,5)} SOL</td></tr>`:'')+
+    `<tr><td>${term('Slippage tolerance',G.slip)}</td><td class="r num">${gv('slip',a.genes.slip)}</td></tr></tbody></table></div>`:'<p class="mute">This engine version does not report per-agent costs.</p>');
+  // family
+  const kids=[...s.agents,...s.graveyard].filter(y=>(y.parents||[]).includes(a.name)).map(y=>y.name);
+  put($('dFam'),`<div>${a.parents&&a.parents.length?`<b>Parents</b><div class="fam">${a.parents.map(p=>`<div class="who">${fam(s,p)}</div>`).join('')}</div>`:`<b>Parents</b> <span class="mute">none: ${a.style==='Random'?'a random genome':'part of the starting population'}.</span>`}</div>`+
+   `<div><b>Children</b> ${kids.length?`<div class="fam">${[...new Set(kids)].map(k=>`<div class="who">${fam(s,k)}</div>`).join('')}</div>`:'<span class="mute">none yet. Agents breed when they rank in the top two of their squad at a cut.</span>'}</div>`);
+}
+
+// ---- main render
+function render(s,live){
+  const t0=performance.now();
+  const st=standings(s),byName=new Map(s.agents.map(a=>[a.name,a]));
+  renderStatus(s,live);
+  renderTiles(s);
+  if(changed('gloss',JSON.stringify([s.cfg.KILL_DRAWDOWN,s.cfg.EVAL_MIN,s.cfg.REWARD_SOL,s.cfg.START_SOL])))renderGlossary(s);
+  pnlChart(s);
+  renderGroups(s,st);
+  renderBoard(s,byName);
+  renderFeeds(s);
+  renderTree(s);
+  renderCosts(s);
+  if(dName)renderDrawer(s);
+  if(tipFor&&!tipFor.isConnected)hideTip();
+  const ms=performance.now()-t0;perf.n++;perf.total+=ms;perf.last=ms;perf.max=Math.max(perf.max,ms);
+}
+
+let last=null,lastLive=false,stale=false,wantOpen=decodeURIComponent((location.hash.match(/agent=([^&]+)/)||[])[1]||'');
+const show=(s,live)=>{
+  last=s;lastLive=live;
+  if(s.totals)document.title=`${sgn(s.totals.pnl,2)} SOL paper · memecoin arena`; // visible on the tab even when the page is in the background
+  if(document.hidden){stale=true;return} // nothing to paint in a background tab; catch up when it is shown
+  render(s,live);
+  if(wantOpen){const n=wantOpen;wantOpen='';openAgent(n)}
+};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&stale&&last){stale=false;render(last,lastLive)}});
+async function poll(){
+  try{const r=await fetch('state',{cache:'no-store'});show(await r.json(),true)}
+  catch(e){const m=$('mode');if(m){m.className='pill err';m.innerHTML='<i class="dot"></i>engine not reachable: is node arena.mjs running?'}}
+  setTimeout(poll,2000);
+}
+// Three ways in: a saved snapshot, an engine running in this page (browser build), or the Node engine's /state.
+if(window.__SNAPSHOT__)show(window.__SNAPSHOT__,false);
+else if(window.__ARENA_SUBSCRIBE__)window.__ARENA_SUBSCRIBE__(s=>show(s,true));
+else poll();
+let rq=0;addEventListener('resize',()=>{cancelAnimationFrame(rq);rq=requestAnimationFrame(()=>{if(last){sigs.delete('pnl');sigs.delete('tree');sigs.delete('dChart');render(last,lastLive)}})});
+</script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+# local run data and builds (the built page can contain a personal RPC key)
+dist/
+report/
+run-state.json
+arena-snapshot.json
+run.log
+*.ndjson.gz
+private/
+*helius*.html
