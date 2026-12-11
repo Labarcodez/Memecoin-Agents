@@ -231,12 +231,22 @@ const lastHour = map => { const cur = Math.floor(now() / 60e3); let n = 0; for (
 // last hour, calls go to the next endpoint until older minutes roll off: the paid plan's credits last the month.
 const overBudget = ep => CFG.RPC_BUDGET_HOUR > 0 && RPCS.length > 1 && ep === RPCS[0] && lastHour(ep.mins || new Map()) >= CFG.RPC_BUDGET_HOUR;
 const pickRpc = () => RPCS.find(e => e.until <= now() && !overBudget(e)) || RPCS.find(e => e.until <= now()) || [...RPCS].sort((a, b) => a.until - b.until)[0];
-async function rpc(ep, method, params) {
-  const t0 = now(); stats.rpcCalls++; ep.calls = (ep.calls || 0) + 1;
-  const m = Math.floor(t0 / 60e3); rpcMinutes.set(m, (rpcMinutes.get(m) || 0) + 1);
+// The ONE place an RPC request is counted (usage meter and the per-endpoint hourly budget). Every HTTP or WebSocket
+// request sent to an RPC endpoint calls it exactly once, as it is sent. `ep` is the RPCS entry, or null for an endpoint
+// that is not listed (it still counts in the totals).
+function rpcCount(ep) {
+  stats.rpcCalls++;
+  const m = Math.floor(now() / 60e3); rpcMinutes.set(m, (rpcMinutes.get(m) || 0) + 1);
   if (rpcMinutes.size > 70) rpcMinutes.delete(rpcMinutes.keys().next().value);
+  if (!ep) return;
+  ep.calls = (ep.calls || 0) + 1;
   ep.mins ||= new Map(); ep.mins.set(m, (ep.mins.get(m) || 0) + 1);
   if (ep.mins.size > 70) ep.mins.delete(ep.mins.keys().next().value);
+}
+// The RPCS entry for a URL in its http or ws form: the same url, else the same host (null if not listed)
+const rpcFor = url => { const host = String(url).replace(/^[a-z]+:\/\//i, '').split(/[/?]/)[0]; return RPCS.find(e => e.url === url) || RPCS.find(e => e.host === host) || null; };
+async function rpc(ep, method, params) {
+  const t0 = now(); rpcCount(ep);
   try {
     const j = await getJSON(ep.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) }, 10000);
     if (j.error) throw new Error('RPC ' + j.error.message);
@@ -544,7 +554,24 @@ function rpcUsage() {
   return { perHour: Math.round(perHour), perMonth: Math.round(perHour * 24 * 30), minutes: mins, total: stats.rpcCalls,
     own: own ? { host: own.host, lastHour: ownHour, perMonth: Math.round((mins >= 60 ? ownHour : ownHour / Math.max(1, mins) * 60) * 24 * 30), budget: CFG.RPC_BUDGET_HOUR, capped: overBudget(own) } : null };
 }
-const pctile = (xs, q) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(q * s.length))] : 0; };
+// Percentile of the finite numbers in xs (0 when there are none): never NaN or undefined, whatever the RPC sent.
+const pctile = (xs, q) => { const s = (Array.isArray(xs) ? xs : []).filter(Number.isFinite).sort((a, b) => a - b); return s.length ? s[clamp(Math.floor(q * s.length), 0, s.length - 1)] : 0; };
+// A fee table with every level a finite number >= 0 (a missing or bad level takes the default's) and never falling
+// from one level to the next, so the speed-gene interpolation in txFees can neither go NaN nor run backwards.
+function cleanLevels(t, def) {
+  const out = {}; let prev = 0;
+  for (const k of Object.keys(def)) { const v = Number(t?.[k]); out[k] = prev = Math.max(prev, Number.isFinite(v) && v >= 0 ? v : def[k]); }
+  return out;
+}
+// Priority-fee levels from getRecentPrioritizationFees rows. Most slots pay 0, which would drag every percentile to 0,
+// so zero slots are left out; with fewer than PRI_MIN_NONZERO paying slots there is no reading: null (use the defaults).
+// There is no configured min/max for these fees, so nothing is clamped beyond finite and >= 0.
+const PRI_MIN_NONZERO = 3;
+function priFromRecent(rows) {
+  const xs = (Array.isArray(rows) ? rows : []).map(x => Number(x?.prioritizationFee)).filter(x => Number.isFinite(x) && x > 0);
+  if (xs.length < PRI_MIN_NONZERO) return null;
+  return cleanLevels({ low: pctile(xs, 0.25), medium: pctile(xs, 0.5), high: pctile(xs, 0.75), veryHigh: pctile(xs, 0.95) }, DEFAULT_PRI);
+}
 // Live fee market: Helius getPriorityFeeEstimate when the RPC is Helius, otherwise recent prioritization fees on the
 // pump.fun accounts; Jito's published tip floor for tips. Falls back to the defaults above when a source fails.
 async function feeLoop() {
@@ -554,12 +581,13 @@ async function feeLoop() {
       if (helius) {
         const r = await rpc(helius, 'getPriorityFeeEstimate', [{ accountKeys: [PUMP_PROGRAM, ...PUMP_FEE_ACCOUNTS], options: { includeAllPriorityFeeLevels: true } }]);
         const L = r?.priorityFeeLevels;
-        if (L && Number.isFinite(L.medium)) { feeMkt.pri = { low: L.low, medium: L.medium, high: L.high, veryHigh: L.veryHigh }; feeMkt.priSrc = 'Helius estimate'; feeMkt.priAt = now(); }
+        if (L && Number.isFinite(L.medium)) { feeMkt.pri = cleanLevels({ low: L.low, medium: L.medium, high: L.high, veryHigh: L.veryHigh }, DEFAULT_PRI); feeMkt.priSrc = 'Helius estimate'; feeMkt.priAt = now(); }
       } else {
         const ep = pickRpc();
         const r = await rpc(ep, 'getRecentPrioritizationFees', [PUMP_FEE_ACCOUNTS]);
-        const xs = (r || []).map(x => x.prioritizationFee).filter(x => x > 0);
-        if (xs.length >= 10) { feeMkt.pri = { low: pctile(xs, 0.25), medium: pctile(xs, 0.5), high: pctile(xs, 0.75), veryHigh: pctile(xs, 0.95) }; feeMkt.priSrc = 'recent fees'; feeMkt.priAt = now(); }
+        const p = priFromRecent(r); // zero-fee slots ignored; null when too few slots paid anything
+        if (p) { feeMkt.pri = p; feeMkt.priSrc = 'recent fees'; feeMkt.priAt = now(); }
+        else { feeMkt.pri = { ...DEFAULT_PRI }; feeMkt.priSrc = 'default'; feeMkt.priAt = 0; }
       }
     } catch (e) { stats.lastError = 'priority fees: ' + e.message; }
     if (CFG.JITO && !feeMkt.tipBlocked) {
@@ -567,7 +595,7 @@ async function feeLoop() {
         const j = await getJSON('https://bundles.jito.wtf/api/v1/bundles/tip_floor');
         const f = Array.isArray(j) ? j[0] : j;
         if (f && Number.isFinite(f.landed_tips_50th_percentile)) {
-          feeMkt.tip = { p25: f.landed_tips_25th_percentile, p50: f.landed_tips_50th_percentile, p75: f.landed_tips_75th_percentile, p95: f.landed_tips_95th_percentile, p99: f.landed_tips_99th_percentile };
+          feeMkt.tip = cleanLevels({ p25: f.landed_tips_25th_percentile, p50: f.landed_tips_50th_percentile, p75: f.landed_tips_75th_percentile, p95: f.landed_tips_95th_percentile, p99: f.landed_tips_99th_percentile }, DEFAULT_TIP);
           feeMkt.tipSrc = 'Jito tip floor'; feeMkt.tipAt = now();
         }
       } catch (e) {
@@ -598,6 +626,7 @@ function newAgent(squad, genes, parents = [], gen = 1, style = '') {
     id: ++seq.id, name: `${SQUADS[squad].prefix}-${String(n).padStart(2, '0')}`, squad, gen, parents, style, genes,
     capital: CFG.START_SOL, cash: CFG.START_SOL, positions: new Map(), pending: [], cooldown: new Map(),
     closed: 0, wins: 0, losses: 0, realized: 0, fees: 0, crowns: 0, peakEq: CFG.START_SOL, maxDD: 0,
+    tier: 0, base: { closed: 0, wins: 0, losses: 0, realized: 0, fees: 0 }, banked: 0, career: [], // see promote(): each promotion starts a fresh account; the profit is banked
     bornAt: now(), tradesWindow: 0, idleEvals: 0, eqHist: [[now(), CFG.START_SOL]], alive: true, eq: CFG.START_SOL,
   };
   ensureLearn(a); ensureCost(a);
@@ -607,16 +636,26 @@ function newAgent(squad, genes, parents = [], gen = 1, style = '') {
 const roi = a => a.eq / a.capital - 1;
 const score = a => (a.eq - a.capital) / CFG.START_SOL - 0.5 * a.maxDD; // reward top-ups don't dilute it
 // Untested = too few closed trades for the engine to judge. Tested agents are either ahead of their capital (profitable) or not.
-const untested = a => a.closed < CFG.MIN_TRADES_TO_JUDGE;
+const untested = a => tierOf(a) === 0;
 // Best single closed trade in SOL, or null when it cannot be known (an older agent whose 60-trade book no longer covers all its trades).
-const bestOf = a => a.bestPnl ?? (a.closed > 0 && a.book && a.book.length >= a.closed ? Math.max(...a.book.map(r => r.pnl)) : null);
+const bestOf = a => a.bestPnl ?? (!a.base?.closed && a.closed > 0 && a.book && a.book.length >= a.closed ? Math.max(...a.book.map(r => r.pnl)) : null); // tier-relative: after a promotion the best trade restarts (null until the first trade at the new tier)
 // Score with the best trade taken out. 15 hours of data: 12 of 15 profitable agents were ahead only because of one trade.
 const robustScore = a => { const b = bestOf(a); return b === null ? null : (a.eq - a.capital - b) / CFG.START_SOL - 0.5 * a.maxDD; };
 // Only an agent that is tested, ahead, and still ahead without its best trade earns the champion top-up or is bred from.
-const crownOk = a => !untested(a) && score(a) > 0 && (robustScore(a) ?? -1) > 0;
+const crownOk = a => !untested(a) && tierClosed(a) >= CFG.MIN_TRADES_TO_JUDGE && score(a) > 0 && (robustScore(a) ?? -1) > 0; // a fresh start must show the same minimum record at its tier before the +REWARD_SOL
 // The ladder. Tier 0 = untested. Passing the first exam (CFG.MIN_TRADES_TO_JUDGE closed trades, ahead of capital) makes tier 1. The second
 // (CFG.TIER2_TRADES closed trades, ahead of capital and still ahead without the best trade) makes tier 2. Failing either exam shuts the agent down.
-const tierOf = a => (a.closed < CFG.MIN_TRADES_TO_JUDGE ? 0 : a.exam2 ? 2 : 1);
+const tierOf = a => a.tier ?? (a.exam2 ? 2 : a.exam1 ? 1 : 0);
+// Every promotion starts a FRESH account (see promote): closed trades, realized P&L, capital, peak and drawdown restart at the new tier, and the profit made so far is
+// banked. The exams and the kill line therefore judge only what the agent does at its current tier, never luck carried up from an easier one.
+const tierClosed = a => a.closed - (a.base?.closed || 0);
+const tierRealized = a => a.realized - (a.base?.realized || 0);
+const lifePnl = a => (a.banked || 0) + a.eq - a.capital; // everything the agent has made, banked profit included
+// Trades needed at the current tier before its exam; 0 = no exam (tier 2 is the top paper tier: a future live tier would be examined from here)
+const examNeed = a => (tierOf(a) === 0 ? CFG.MIN_TRADES_TO_JUDGE : tierOf(a) === 1 ? CFG.TIER2_TRADES : 0);
+const examDue = a => { const n = examNeed(a); return n > 0 && tierClosed(a) >= n; };
+// Parents for newcomers: tier 2 first (ahead over its whole career), then tier 1 agents that are ahead over their career and not behind their fresh bankroll.
+const breedOk = a => (tierOf(a) >= 2 ? lifePnl(a) > 0 : tierOf(a) === 1 && lifePnl(a) > 0 && a.eq >= a.capital);
 const fillWhy = {}; // squad -> [{ name, moved }]: why each empty untested seat is being refilled (a death or a promotion), for the log line
 
 // ---------------------------------------------------------------- journals & self-improvement
@@ -1012,8 +1051,8 @@ function closePosition(a, p, t, reason, proceeds, sellFees, x) {
   const pnl = proceeds - (p.rent || 0) - (p.solIn + (p.txIn ?? 0.0015)) - (p.failCost || 0) - (p.acct || 0);
   const was = a.closed, prevBest = bestOf(a); // before this trade is counted
   a.realized += pnl; a.closed++; pnl > 0 ? a.wins++ : a.losses++; a.failClosed = (a.failClosed || 0) + (p.failCost || 0);
-  if (prevBest !== null || was === 0) a.bestPnl = Math.max(prevBest ?? -Infinity, pnl);
-  if (was + 1 === CFG.MIN_TRADES_TO_JUDGE) { // leaves the untested group; the refill in tick() starts a newcomer in its place
+  if (prevBest !== null || was === (a.base?.closed || 0)) a.bestPnl = Math.max(prevBest ?? -Infinity, pnl);
+  if (tierOf(a) === 0 && tierClosed(a) === CFG.MIN_TRADES_TO_JUDGE) { // record complete: it opens nothing new, settles what it holds, then the first exam decides
     a.testedAt = now();
     log('info', a.squad, a.name, `finished testing after ${a.closed} trades (realized ${a.realized >= 0 ? '+' : ''}${a.realized.toFixed(3)} SOL): the first exam decides`);
     jot(a, 'note', `Finished testing: ${a.closed} closed trades, realized ${a.realized >= 0 ? '+' : ''}${a.realized.toFixed(3)} SOL. Ahead of my capital means I move up to tier 1; anything else means I am shut down.`);
@@ -1036,7 +1075,7 @@ function decide() {
       if (r) { const t = tokens.get(p.mint); a.pending.push({ side: 'SELL', mint: p.mint, reason: r, snap: priced(t) ? snapOf(t) : null, tries: 0 }); }
     }
     const openSlots = a.genes.maxOpen - a.positions.size - a.pending.filter(o => o.side === 'BUY').length;
-    if (openSlots <= 0 || a.cash < CFG.MIN_ORDER_SOL + 0.01) continue;
+    if (openSlots <= 0 || a.cash < CFG.MIN_ORDER_SOL + 0.01 || examDue(a)) continue; // an agent whose exam is due opens nothing new: it settles its trades, then sits the exam
     let best = null, bestMom = -Infinity;
     for (const t of pool) {
       if (a.positions.has(t.mint) || a.pending.some(o => o.mint === t.mint) || now() - (a.cooldown.get(t.mint) || 0) < 15 * 60e3) continue;
@@ -1061,7 +1100,7 @@ function kill(a, cause) {
   for (const p of [...a.positions.values()]) fillSell(a, { mint: p.mint, reason: 'terminated' }, true);
   a.eq = equity(a); a.alive = false; a.diedAt = now(); a.cause = cause; a.pending = [];
   jot(a, 'note', `Shut down: ${cause}. Final ROI ${pc(roi(a), 1)} over ${a.closed} trades.`);
-  graveyard.push(summary(a, false, 0)); addDead(deadAgg, { ...graveyard[graveyard.length - 1], pnl: a.eq - a.capital }); // exact, not the 4-decimal display value
+  graveyard.push(summary(a, false, 0)); const gy = graveyard[graveyard.length - 1]; gy.pnl = r4(lifePnl(a)); addDead(deadAgg, { ...gy, pnl: lifePnl(a) }); // the whole career, banked profit included; exact, not the 4-decimal display value
   if (graveyard.length > 300) graveyard.shift();
   log('kill', a.squad, a.name, `terminated: ${cause} (ROI ${(roi(a) * 100).toFixed(1)}%, ${a.closed} trades)`);
   agents = agents.filter(x => x !== a);
@@ -1071,7 +1110,7 @@ function kill(a, cause) {
 const deathLog = {}; // squad -> the last causes of death, told to every newcomer
 function spawn(squad, why, fill = false) {
   const reason = fill ? (why ? `filling the untested rung after ${why} moved up` : `keeping ${CFG.UNTESTED_TARGET} untested agents in the squad`) : (why ? `replacing ${why}` : `keeping ${CFG.UNTESTED_TARGET} untested agents in the squad`);
-  const elite = agents.filter(x => x.alive && x.squad === squad && crownOk(x)).sort((x, y) => tierOf(y) - tierOf(x) || score(y) - score(x)); // not bred from one lucky trade; tier 2 parents first
+  const elite = agents.filter(x => x.alive && x.squad === squad && breedOk(x)).sort((x, y) => tierOf(y) - tierOf(x) || lifePnl(y) - lifePnl(x)); // not bred from one lucky trade; tier 2 parents first
   let a;
   if (elite.length && Math.random() < 0.7) {
     const A = elite[0], B = elite[1] || elite[0];
@@ -1096,26 +1135,40 @@ function topUpUntested() {
     if (fillWhy[squad]?.length > 40) fillWhy[squad].length = 0;
   }
 }
-// The two exams. Runs every tick, so an agent is judged the moment it closes the trade that completes its record.
+// The two exams. Runs every tick. An agent whose exam is due stops opening trades (see decide), settles what it holds, and is judged on cash alone.
+// Passing = a FRESH START at the next tier (see promote); failing = shut down.
 function ladder() {
   for (const a of [...agents]) {
-    if (!a.alive || a.closed < CFG.MIN_TRADES_TO_JUDGE) continue;
-    const pnl = equity(a) - a.capital, real = `${a.realized >= 0 ? '+' : ''}${a.realized.toFixed(3)} SOL realized, ${pnl >= 0 ? '+' : ''}${pnl.toFixed(3)} SOL in total`;
-    if (!a.exam1) {
-      if (a.realized > 0 && pnl > 0) {
-        a.exam1 = now(); (fillWhy[a.squad] ||= []).push({ name: a.name, moved: true });
-        log('info', a.squad, a.name, `passed the first exam after ${a.closed} trades (${real}): moves up to tier 1`);
-        jot(a, 'note', `Passed the first exam after ${a.closed} trades (${real}). Tier 1. The next exam comes at ${CFG.TIER2_TRADES} trades.`);
-      } else kill(a, `failed the ${CFG.MIN_TRADES_TO_JUDGE}-trade exam: not ahead of its capital (${real})`);
-    } else if (!a.exam2 && a.closed >= CFG.TIER2_TRADES) {
+    if (!a.alive || !examDue(a)) continue;
+    if (a.positions.size || a.pending.length) continue;
+    a.eq = equity(a);
+    const tier = tierOf(a), pnl = a.eq - a.capital, rr = tierRealized(a), tc = tierClosed(a);
+    const real = `${rr >= 0 ? '+' : ''}${rr.toFixed(3)} SOL realized, ${pnl >= 0 ? '+' : ''}${pnl.toFixed(3)} SOL in total`;
+    if (tier === 0) {
+      if (rr > 0 && pnl > 0) { (fillWhy[a.squad] ||= []).push({ name: a.name, moved: true }); promote(a, `passed the first exam after ${tc} trades (${real})`); }
+      else kill(a, `failed the ${CFG.MIN_TRADES_TO_JUDGE}-trade exam: not ahead of its capital (${real})`);
+    } else {
       const rb = robustScore(a);
-      if (a.realized > 0 && pnl > 0 && (rb === null || rb > 0)) {
-        a.exam2 = now();
-        log('reward', a.squad, a.name, `passed the second exam after ${a.closed} trades (${real}): moves up to tier 2`);
-        jot(a, 'note', `Passed the second exam after ${a.closed} trades (${real}), still ahead without my best trade. Tier 2.`);
-      } else kill(a, `failed the ${CFG.TIER2_TRADES}-trade exam: ${a.realized > 0 && pnl > 0 ? 'ahead only because of its best trade' : 'not ahead of its capital'} (${real})`);
+      if (rr > 0 && pnl > 0 && (rb === null || rb > 0)) promote(a, `passed the second exam after ${tc} trades at tier 1 (${real}), still ahead without its best trade`);
+      else kill(a, `failed the ${CFG.TIER2_TRADES}-trade exam: ${rr > 0 && pnl > 0 ? 'ahead only because of its best trade' : 'not ahead of its capital'} (${real})`);
     }
   }
+}
+// A promotion is a fresh start: the profit is banked, the account goes back to START_SOL, and the trade count, realized P&L, best trade, peak and
+// drawdown restart. Genome, journal, lessons and name stay. The next exam then judges only what the agent does at its new tier, with the same
+// bankroll every agent at that tier has had, and the kill line sits at 40% below the fresh bankroll.
+function promote(a, why) {
+  const from = tierOf(a), to = from + 1, earned = a.eq - a.capital; // champion top-ups sit in capital, not in profit
+  a.career ||= [];
+  a.career.push({ tier: from, closed: tierClosed(a), wins: a.wins - (a.base?.wins || 0), realized: r4(tierRealized(a)), pnl: r4(earned), fees: r4(a.fees - (a.base?.fees || 0)), maxDD: r4(a.maxDD), at: now() });
+  if (a.career.length > 6) a.career.shift();
+  a.banked = (a.banked || 0) + earned;
+  a.capital = a.cash = a.eq = a.peakEq = CFG.START_SOL; a.maxDD = 0; a.bestPnl = null; a.idleEvals = 0; a.tradesWindow = 0;
+  a.base = { closed: a.closed, wins: a.wins, losses: a.losses, realized: a.realized, fees: a.fees };
+  a.tier = to; a.tierAt = now(); if (to === 1) a.exam1 = now(); else a.exam2 = now();
+  a.eqHist.push([now(), CFG.START_SOL]);
+  log(to === 2 ? 'reward' : 'info', a.squad, a.name, `${why}: moves up to tier ${to} with a fresh ${CFG.START_SOL} SOL account (${earned >= 0 ? '+' : ''}${earned.toFixed(3)} SOL banked, ${r4(a.banked)} in all)`);
+  jot(a, 'note', `Promoted to tier ${to}: ${why}. My profit of ${earned >= 0 ? '+' : ''}${earned.toFixed(3)} SOL is banked (${r4(a.banked)} in all) and I start again with ${CFG.START_SOL} SOL, a trade count of 0 and no best trade. ${to === 1 ? `My next exam comes after ${CFG.TIER2_TRADES} trades at this tier.` : 'Tier 2 has no further exam, but the kill line is still 40% below this fresh account and I can still be cut when I fall behind.'}`);
 }
 function evaluate() {
   evalCount++; lastEvalAt = now();
@@ -1139,10 +1192,10 @@ function evaluate() {
     }
     const doomed = [];
     // Only agents that are behind their capital can be cut by rank or for idleness: a profitable agent is never shut down for a drawdown penalty or a quiet spell.
-    const losing = ranked.filter(a => a.closed >= CFG.MIN_TRADES_TO_JUDGE && a.eq < a.capital && now() - a.bornAt >= minAge);
+    const losing = ranked.filter(a => tierOf(a) >= 1 && tierClosed(a) >= CFG.MIN_TRADES_TO_JUDGE && a.eq < a.capital && now() - a.bornAt >= minAge); // at its current tier, behind its fresh bankroll
     const worst = losing[losing.length - 1];
     if (worst && worst !== champ) doomed.push([worst, `ranked last in ${SQUADS[squad].label} and behind its capital`]);
-    for (const a of ranked) if (a !== champ && !doomed.some(d => d[0] === a) && a.idleEvals >= CFG.IDLE_EVALS && a.eq <= a.capital) doomed.push([a, `idle for ${a.idleEvals} evaluations and not ahead of its capital`]);
+    for (const a of ranked) if (a !== champ && !doomed.some(d => d[0] === a) && a.idleEvals >= CFG.IDLE_EVALS && a.eq <= a.capital && lifePnl(a) <= 0) doomed.push([a, `idle for ${a.idleEvals} evaluations and not ahead over its career`]); // banked profit still protects an idle agent
     for (const [a, cause] of doomed) kill(a, cause);
   }
 }
@@ -1185,10 +1238,10 @@ function prune() {
 }
 function sampleHistories() {
   for (const a of agents) { a.eqHist.push([now(), r4(a.eq)]); if (a.eqHist.length > 720) a.eqHist.shift(); }
-  const tot = agents.reduce((s, a) => s + a.eq, 0), cap = agents.reduce((s, a) => s + a.capital, 0);
-  totalHist.push([now(), r4(tot - cap + graveyardPnl())]);
+  const tot = agents.reduce((s, a) => s + a.eq, 0), cap = agents.reduce((s, a) => s + a.capital, 0), bk = agents.reduce((s, a) => s + (a.banked || 0), 0);
+  totalHist.push([now(), r4(tot - cap + bk + graveyardPnl())]);
   if (totalHist.length > 2000) { const keep = (_, i) => i % 2 === 1 || i >= 1000; totalHist = totalHist.filter(keep); squadHist = squadHist.filter(keep); } // thin the older half: the charts keep their whole span
-  squadHist.push([now(), ...Object.keys(SQUADS).map(k => r4(agents.filter(a => a.squad === k).reduce((s, a) => s + a.eq - a.capital, 0) + (deadAgg.bySquad[k]?.pnl || 0)))]);
+  squadHist.push([now(), ...Object.keys(SQUADS).map(k => r4(agents.filter(a => a.squad === k).reduce((s, a) => s + a.eq - a.capital + (a.banked || 0), 0) + (deadAgg.bySquad[k]?.pnl || 0)))]);
   if (squadHist.length > 2000) squadHist = squadHist.filter((_, i) => i % 2 === 1 || i >= 1000);
 }
 const graveyardPnl = () => deadAgg.pnl;
@@ -1202,7 +1255,7 @@ function summary(a, withHist = true, journalN = 25, withBook = false) {
     closed: a.closed, wins: a.wins, losses: a.losses, realized: r4(a.realized), fees: r4(a.fees), crowns: a.crowns, idleEvals: a.idleEvals, tradesWindow: a.tradesWindow,
     bornAt: a.bornAt, diedAt: a.diedAt, cause: a.cause,
     // best single closed trade (SOL), only when the book (last 60 trades) covers every closed trade: realized minus this = P&L without its luckiest trade
-    bestTrade: a.closed >= 2 && bestOf(a) !== null ? r4(bestOf(a)) : null, robust: robustScore(a) === null ? null : r4(robustScore(a)), crownOk: crownOk(a), untested: untested(a), tier: tierOf(a), testedAt: a.testedAt || null,
+    bestTrade: tierClosed(a) >= 2 && bestOf(a) !== null ? r4(bestOf(a)) : null, robust: robustScore(a) === null ? null : r4(robustScore(a)), crownOk: crownOk(a), untested: untested(a), tier: tierOf(a), tierClosed: tierClosed(a), tierRealized: r4(tierRealized(a)), tierWins: a.wins - (a.base?.wins || 0), examNeed: examNeed(a), judging: examDue(a), banked: r4(a.banked || 0), lifePnl: r4(lifePnl(a)), career: a.career || [], tierAt: a.tierAt || null, testedAt: a.testedAt || null,
     positions: [...a.positions.values()].map(p => { const t = tokens.get(p.mint); return { sym: p.sym, mint: p.mint, solIn: r4(p.solIn), value: r4(p.lastValue ?? p.solIn), ret: r4(p.ret || 0), heldS: Math.round((now() - p.openedAt) / 1000), mcap: t ? Math.round(t.mcap) : 0, venue: t?.venue, progress: t ? r4(t.progress) : 0, migrating: !!t?.migrating, mayhem: !!t?.mayhem }; }),
     lessons: a.lessons,
     cost: Object.fromEntries(Object.entries(ensureCost(a)).map(([k, v]) => [k, r4(v * 1e4) / 1e4])), txNow: Object.fromEntries(Object.entries(txFees(a, 'curve')).map(([k, v]) => [k, r4(v * 1e4) / 1e4])),
@@ -1240,14 +1293,14 @@ function tokenBoard(n = 24) {
 }
 function snapshot(full = false) {
   const live = agents.filter(a => a.alive);
-  const capital = live.reduce((s, a) => s + a.capital, 0), eq = live.reduce((s, a) => s + a.eq, 0);
+  const capital = live.reduce((s, a) => s + a.capital, 0), eq = live.reduce((s, a) => s + a.eq, 0), banked = live.reduce((s, a) => s + (a.banked || 0), 0);
   const curves = [...tokens.values()].filter(t => t.venue === 'curve');
   return {
     startedAt, now: now(), evalCount, lastEvalAt, nextEvalAt: lastEvalAt + CFG.EVAL_MIN * 60e3, solUsd,
     cfg: { START_SOL: CFG.START_SOL, AGENTS_PER_SQUAD: CFG.AGENTS_PER_SQUAD, TICK_MS: CFG.TICK_MS, EVAL_MIN: CFG.EVAL_MIN, KILL_DRAWDOWN: CFG.KILL_DRAWDOWN, REWARD_SOL: CFG.REWARD_SOL, MIN_TRADES_TO_JUDGE: CFG.MIN_TRADES_TO_JUDGE, UNTESTED_TARGET: CFG.UNTESTED_TARGET, SQUAD_MAX: CFG.SQUAD_MAX, IDLE_EVALS: CFG.IDLE_EVALS, CURVE_FEE: CFG.CURVE_FEE, AMM_FEE: CFG.AMM_FEE, AMM_TIERS, ACCT_RENT: CFG.ACCT_RENT, RPC_BUDGET_HOUR: CFG.RPC_BUDGET_HOUR, BASE_FEE_LAMPORTS: CFG.BASE_FEE_LAMPORTS, CU_CURVE: CFG.CU_CURVE, CU_AMM: CFG.CU_AMM, JITO: CFG.JITO, PLATFORM_FEE: CFG.PLATFORM_FEE, ATA_RENT: CFG.ATA_RENT, LAND_MIN, LAND_MAX, LEARN , TIER2_TRADES: CFG.TIER2_TRADES},
     market: { tracked: tokens.size, mayhemTracked: [...tokens.values()].filter(t => t.mayhem && !t.dead).length, curves: curves.length, finalStretch: curves.filter(t => t.progress >= 0.5).length, migrated: tokens.size - curves.length, ...stats, rpcMs: Math.round(stats.rpcMs), rpcEndpoints: RPCS.map(e => ({ host: e.host, chunk: e.chunk, resting: e.until > now() })) },
     fees: { ...feeMkt, cost: costTotals(), rpcUsage: rpcUsage() },
-    totals: { equity: r4(eq), capital: r4(capital), livePnl: r4(eq - capital), deadPnl: r4(graveyardPnl()), pnl: r4(eq - capital + graveyardPnl()), born: seq.id, dead: deadAgg.count, trades: trades.length },
+    totals: { equity: r4(eq), capital: r4(capital), livePnl: r4(eq - capital + banked), banked: r4(banked), deadPnl: r4(graveyardPnl()), pnl: r4(eq - capital + banked + graveyardPnl()), born: seq.id, dead: deadAgg.count, trades: trades.length },
     squads: SQUADS, genes: GENES,
     agents: live.map(a => summary(a, true, full ? 150 : 25, full)), dead: deadAgg, graveyard: full ? graveyard : graveyard.slice(-120), trades: full ? trades : trades.slice(-300), events: events.slice(-250), totalHist, browser: IN_BROWSER,
     squadHist, board: tokenBoard(),
@@ -1300,6 +1353,7 @@ function load() {
     for (const a of agents) { // a damaged save (null where a number was) must not put NaN into equity, scores or genes
       a.capital = Number.isFinite(a.capital) && a.capital > 0 ? a.capital : CFG.START_SOL;
       for (const k of ['cash', 'realized', 'fees', 'eq', 'peakEq', 'maxDD']) if (!Number.isFinite(a[k])) a[k] = k === 'eq' || k === 'peakEq' || k === 'cash' ? a.capital : 0;
+      a.tier ??= a.exam2 ? 2 : a.exam1 ? 1 : 0; a.base ||= { closed: 0, wins: 0, losses: 0, realized: 0, fees: 0 }; a.banked = Number.isFinite(a.banked) ? a.banked : 0; a.career ||= [];
       for (const [m, p] of [...a.positions]) if (!(p.solIn > 0 && p.tokens > 0)) a.positions.delete(m);
       fixGenes(a.genes, a.squad);
     }
@@ -1542,6 +1596,7 @@ async function feedLookupMigration(sig) {
   const urls = ['https://solana-rpc.publicnode.com', ...(CFG.RPC_URLS || [])].filter((x, i, a) => a.indexOf(x) === i);
   for (const url of urls) {
     try {
+      rpcCount(rpcFor(url)); // a raw fetch to an RPC endpoint, not through rpc(): counted here, once per request sent
       const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(10000),
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getTransaction', params: [sig, { encoding: 'jsonParsed', maxSupportedTransactionVersion: 1, commitment: 'confirmed' }] }) });
       const j = await r.json();
@@ -1569,7 +1624,7 @@ function feedSession(url, onNewToken, onMigration, seen) {
     };
     try { ws = new WebSocket(url); } catch (e) { return finish('connect: ' + e.message); }
     ws.onopen = () => {
-      const sub = (id, who) => ws.send(JSON.stringify({ jsonrpc: '2.0', id, method: 'logsSubscribe', params: [{ mentions: [who] }, { commitment: FEED.COMMITMENT }] }));
+      const sub = (id, who) => { rpcCount(rpcFor(url)); ws.send(JSON.stringify({ jsonrpc: '2.0', id, method: 'logsSubscribe', params: [{ mentions: [who] }, { commitment: FEED.COMMITMENT }] })); }; // each logsSubscribe is an RPC request: counted once
       sub(1, FEED.MINT_AUTH); sub(2, FEED.MIGRATOR);
     };
     ws.onmessage = ev => { try { onFeedMsg(ev); } catch (err) { stats.wsErrors++; stats.wsLastError = 'feed message: ' + err.message; } };

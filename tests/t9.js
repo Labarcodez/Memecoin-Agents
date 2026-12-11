@@ -27,28 +27,30 @@ ok(unt('NEW').some(a => a.journal.some(j => /Recently shut down in my squad/.tes
 
 // 3. passing the first exam = tier 1, and its untested seat is refilled
 const p1 = unt('FINAL')[0]; Object.assign(p1, { closed: 3, realized: 0.6, eq: p1.capital + 0.6, cash: p1.capital + 0.6, wins: 2, losses: 1, book: [{ pnl: 0.4 }, { pnl: -0.1 }, { pnl: 0.3 }], bestPnl: 0.4 });
-ok(tierOf(p1) === 1 && unt('FINAL').length === 14, 'three trades done: it leaves the untested rung (14 left)');
+ok(examDue(p1) && untested(p1), 'three trades done: its exam is due (it opens nothing new)');
 const nBefore = live('FINAL').length;
 ladder();
-ok(p1.alive && p1.exam1 && tierOf(p1) === 1, 'ahead after 3 trades: passes the first exam, tier 1');
+ok(p1.alive && p1.exam1 && tierOf(p1) === 1 && unt('FINAL').length === 14, 'ahead after 3 trades: passes the first exam, tier 1, leaves the untested rung (14 left)');
+ok(p1.capital === CFG.START_SOL && p1.eq === CFG.START_SOL && p1.cash === CFG.START_SOL && tierClosed(p1) === 0 && p1.closed === 3 && Math.abs(p1.banked - 0.6) < 1e-9 && p1.bestPnl === null && p1.maxDD === 0, 'fresh start: back to the starting account, no trades at this tier, the 0.6 SOL profit banked');
+ok(lifePnl(p1) > 0.59 && p1.career.length === 1 && p1.career[0].tier === 0 && p1.career[0].closed === 3, 'lifetime P&L and the tier-0 career record survive the reset');
 topUpUntested();
 ok(unt('FINAL').length === 15 && live('FINAL').length >= nBefore, 'its untested seat is refilled');
 ok(events.some(e => new RegExp(`filling the untested rung after ${p1.name} moved up`).test(JSON.stringify(e))), 'refill line says whom it moved up');
 
 // 4. second exam
-const v1 = mkA('MIGRATED', [0.3, 0.2, 0.1, 0.2, 0.3, 0.2, 0.1, 0.2, 0.3, 0.2, 0.1, 0.2]); v1.exam1 = 1;
+const v1 = mkA('MIGRATED', [0.3, 0.2, 0.1, 0.2, 0.3, 0.2, 0.1, 0.2, 0.3, 0.2, 0.1, 0.2]); v1.exam1 = 1; v1.tier = 1;
 ladder(); ok(v1.alive && v1.exam2 && tierOf(v1) === 2, 'ahead after 12 trades and without its best trade: tier 2');
-const lucky = mkA('MIGRATED', [2, -0.1, -0.1, -0.1, -0.1, -0.1, -0.1, -0.1, -0.1, -0.1, -0.1, -0.1]); lucky.exam1 = 1;
+const lucky = mkA('MIGRATED', [2, -0.1, -0.1, -0.1, -0.1, -0.1, -0.1, -0.1, -0.1, -0.1, -0.1, -0.1]); lucky.exam1 = 1; lucky.tier = 1;
 ok(lucky.eq > lucky.capital && robustScore(lucky) < 0, 'setup: ahead only because of one lucky trade');
 ladder(); ok(!lucky.alive && /ahead only because of its best trade/.test(graveyard.find(g => g.name === lucky.name).cause), 'tier-1 agent ahead only by one lucky trade: fails the second exam');
-const slip = mkA('MIGRATED', [0.1, 0.1, 0.1, -0.5, -0.5, 0.1, 0.1, -0.2, 0.1, 0.1, 0.1, -0.1]); slip.exam1 = 1;
+const slip = mkA('MIGRATED', [0.1, 0.1, 0.1, -0.5, -0.5, 0.1, 0.1, -0.2, 0.1, 0.1, 0.1, -0.1]); slip.exam1 = 1; slip.tier = 1;
 ladder(); ok(!slip.alive && dead(slip.name), 'tier-1 agent behind its capital at 12 trades: fails the second exam');
-const mid = mkA('MIGRATED', [0.1, 0.1, 0.1, 0.1, 0.1]); mid.exam1 = 1; ladder();
+const mid = mkA('MIGRATED', [0.1, 0.1, 0.1, 0.1, 0.1]); mid.exam1 = 1; mid.tier = 1; ladder();
 ok(mid.alive && !mid.exam2, 'tier 1 with 5 trades: no second exam yet');
 
 // 5. a profitable agent is never cut for rank, drawdown penalty or idleness
-const prof = mkA('NEW', [0.5, 0.4, 0.3, 0.2]); prof.exam1 = 1; prof.maxDD = 0.9; prof.idleEvals = 5; prof.bornAt = Date.now() - 3600e3;
-const loser = mkA('NEW', [0.1, -0.2, 0.1, -0.3]); loser.exam1 = 1; loser.bornAt = Date.now() - 3600e3;
+const prof = mkA('NEW', [0.5, 0.4, 0.3, 0.2]); prof.exam1 = 1; prof.tier = 1; prof.maxDD = 0.9; prof.idleEvals = 5; prof.bornAt = Date.now() - 3600e3;
+const loser = mkA('NEW', [0.1, -0.2, 0.1, -0.3]); loser.exam1 = 1; loser.tier = 1; loser.bornAt = Date.now() - 3600e3;
 for (const x of live('NEW')) if (x !== prof && x !== loser && !untested(x)) x.bornAt = Date.now();
 prof.eq = prof.capital + 1.4; loser.eq = loser.capital - 0.3; prof.cash = prof.eq; loser.cash = loser.eq;
 ok(score(prof) < score(loser) || score(prof) < 0, `setup: the profitable agent scores badly (${score(prof).toFixed(2)}) because of its drawdown penalty`);

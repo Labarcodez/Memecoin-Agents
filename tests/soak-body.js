@@ -89,8 +89,10 @@ getAccounts = async keys => { // replaces the network call; the engine's parsing
 // ---------- invariants
 const viol = {}, first = {};
 const bad = (name, detail) => { viol[name] = (viol[name] || 0) + 1; if (!first[name]) first[name] = detail; };
-const SH = { dead: 0, pnl: 0, cap: 0, crowns: 0, cost: {}, failClosed: new Map() };
-const _kill = kill; kill = function (a, cause) { const r = _kill.apply(this, arguments); SH.dead++; SH.pnl += a.eq - a.capital; SH.cap += a.capital; SH.crowns += a.crowns; for (const [k, v] of Object.entries(a.cost || {})) SH.cost[k] = (SH.cost[k] || 0) + v; return r; };
+const SH = { dead: 0, pnl: 0, cap: 0, crowns: 0, cost: {}, failClosed: new Map(), capReset: 0, failBase: new Map(), promos: 0 };
+// a promotion resets the account: remember how much capital was released, and the failed-fee balance that was already inside the banked profit
+const _promote = promote; promote = function (a) { const c = a.cost || {}; SH.capReset += a.capital - CFG.START_SOL; SH.failBase.set(a.id, (c.failed || 0) - (SH.failClosed.get(a.id) || 0)); SH.promos++; return _promote.apply(this, arguments); };
+const _kill = kill; kill = function (a, cause) { const r = _kill.apply(this, arguments); SH.dead++; SH.pnl += lifePnl(a); SH.cap += a.capital; SH.crowns += a.crowns; for (const [k, v] of Object.entries(a.cost || {})) SH.cost[k] = (SH.cost[k] || 0) + v; return r; };
 const _cp = closePosition; closePosition = function (a, p) { SH.failClosed.set(a.id, (SH.failClosed.get(a.id) || 0) + (p.failCost || 0)); return _cp.apply(this, arguments); };
 const fin = x => Number.isFinite(x);
 function checkAgents(tag) {
@@ -99,7 +101,7 @@ function checkAgents(tag) {
     const c = a.cost || {}, tol = 1e-7;
     let basis = 0, openAcct = 0; for (const p of a.positions.values()) { basis += p.solIn + (p.txIn ?? 0) + (p.rent || 0); openAcct += p.acct || 0; if (!fin(p.solIn) || !fin(p.tokens) || (p.lastValue !== undefined && !fin(p.lastValue))) bad('nan-position', `${a.name} ${p.mint}`); }
     // cash + open cost basis (size + entry network fees + rent locked) = capital (start + rewards) + realized - account rent still riding on open positions (it moves into realized when that position closes) - failed-transaction fees not yet booked into a closed trade
-    const lhs = a.cash + basis, rhs = a.capital + a.realized - openAcct - ((c.failed || 0) - (SH.failClosed.get(a.id) || 0));
+    const lhs = a.cash + basis, rhs = a.capital + (a.realized - (a.base?.realized || 0)) - openAcct - (((c.failed || 0) - (SH.failClosed.get(a.id) || 0)) - (SH.failBase.get(a.id) || 0));
     if (Math.abs(lhs - rhs) > tol + 1e-12 * Math.abs(lhs)) bad('cash-identity', `${tag} ${a.name}: cash+basis ${lhs} vs ${rhs} (diff ${lhs - rhs})`);
     const cats = (c.dex || 0) + (c.platform || 0) + (c.base || 0) + (c.pri || 0) + (c.tip || 0) + (c.accounts || 0);
     if (Math.abs(a.fees - cats) > tol + 1e-12 * Math.abs(cats)) bad('fee-categories', `${tag} ${a.name}: a.fees ${a.fees} vs categories ${cats}`);
@@ -110,10 +112,12 @@ function checkAgents(tag) {
     for (const [k, v] of Object.entries(a.genes)) if (!fin(v)) bad('nan-gene', `${tag} ${a.name}.${k}=${v}`);
     if (!fin(score(a))) bad('nan-score', a.name);
     if (a.closed !== a.wins + a.losses) bad('closed=wins+losses', a.name);
+    if (tierClosed(a) < 0 || !fin(a.banked) || ![0, 1, 2].includes(tierOf(a))) bad('tier-fields', `${tag} ${a.name}: tier ${a.tier} tierClosed ${tierClosed(a)} banked ${a.banked}`);
+    if (tierOf(a) >= 1 && (a.base?.closed || 0) < 1) bad('promoted-without-base', a.name);
     capAlive += a.capital; crownsAlive += a.crowns;
   }
   const exp = CFG.START_SOL * seq.id + CFG.REWARD_SOL * (crownsAlive + SH.crowns);
-  if (Math.abs(capAlive + SH.cap - exp) > 1e-6) bad('capital-conservation', `${tag}: capital ${capAlive + SH.cap} vs start*born + rewards ${exp}`);
+  if (Math.abs(capAlive + SH.cap + SH.capReset - exp) > 1e-6) bad('capital-conservation', `${tag}: capital ${capAlive + SH.cap} vs start*born + rewards ${exp}`);
   const pnlTol = 1e-6;
   if (Math.abs(deadAgg.pnl - SH.pnl) > pnlTol) bad('deadAgg-pnl', `${tag}: deadAgg ${deadAgg.pnl} vs exact ${SH.pnl} (n=${SH.dead})`);
   if (deadAgg.count !== SH.dead) bad('deadAgg-count', `${deadAgg.count} vs ${SH.dead}`);
@@ -125,7 +129,7 @@ function checkSnapshot(tag) {
   t0 = process.hrtime.bigint(); const json = JSON.stringify(snap, (k, v) => (typeof v === 'number' && !fin(v) ? (nan.push(k), 0) : v)); const tJson = Number(process.hrtime.bigint() - t0) / 1e6;
   t0 = process.hrtime.bigint(); structuredClone(snap); const tClone = Number(process.hrtime.bigint() - t0) / 1e6; // what postMessage does
   if (nan.length) bad('nan-snapshot', `${tag}: ${[...new Set(nan)].slice(0, 6).join(',')}`);
-  const exact = agents.reduce((s, a) => s + a.eq - a.capital, 0) + SH.pnl;
+  const exact = agents.reduce((s, a) => s + a.eq - a.capital + (a.banked || 0), 0) + SH.pnl;
   if (Math.abs(snap.totals.pnl - exact) > 2e-4 + 1e-4 * 0) bad('snapshot-total-pnl', `${tag}: ${snap.totals.pnl} vs ${exact}`);
   return { chars: json.length, tSnap, tJson, tClone };
 }
@@ -133,7 +137,7 @@ function checkSnapshot(tag) {
 // ---------- save/load round trip at an arbitrary moment
 const RT = { n: 0, withPending: 0, withPositions: 0, withMigrating: 0, withTest: 0, withWatch: 0, withCooldown: 0, droppedPending: 0 };
 const sig = (lv = 0) => { const [, , nG, nJ, nB] = SAVE_LEVELS[lv]; return JSON.stringify({
-  a: agents.map(a => [a.name, a.cash, a.capital, a.realized, a.fees, a.closed, a.wins, a.eq, a.crowns, a.idleEvals, a.cost, a.genes, [...a.positions.values()].map(p => [p.mint, p.solIn, p.tokens, p.rent, p.txIn, p.failCost, p.openedAt]), a.learn.test && a.learn.test.label, a.learn.kept, a.learn.reverted, a.lessons.length, Math.min(a.journal.length, nJ), Math.min(a.book.length, nB), a.book.slice(-nB).filter(r => r.watchUntil).length > 0]),
+  a: agents.map(a => [a.name, a.tier, a.banked, a.base, a.career && a.career.length, a.cash, a.capital, a.realized, a.fees, a.closed, a.wins, a.eq, a.crowns, a.idleEvals, a.cost, a.genes, [...a.positions.values()].map(p => [p.mint, p.solIn, p.tokens, p.rent, p.txIn, p.failCost, p.openedAt]), a.learn.test && a.learn.test.label, a.learn.kept, a.learn.reverted, a.lessons.length, Math.min(a.journal.length, nJ), Math.min(a.book.length, nB), a.book.slice(-nB).filter(r => r.watchUntil).length > 0]),
   d: deadAgg, seq, evalCount, tok: [...tokens.values()].filter(t => t.migrating && agents.some(a => a.positions.has(t.mint))).map(t => t.mint).sort(), gy: Math.min(graveyard.length, nG),
 }); };
 function roundTrip() {
@@ -194,7 +198,7 @@ while (simS < total) {
   if (simS >= nextHour) {
     nextHour += 3600; global.gc && global.gc(); const sn = checkSnapshot('hour'); if (sn.chars > maxSnap.chars) maxSnap = sn;
     const h = { h: Math.round(simS / 3600), heapMB: +(process.memoryUsage().heapUsed / 1048576).toFixed(1), rssMB: +(process.memoryUsage().rss / 1048576).toFixed(0), saveChars: fileChars(), saveLevel: stats.saveLevel || 0, snapChars: sn.chars, snapMs: +sn.tSnap.toFixed(1), jsonMs: +sn.tJson.toFixed(1), cloneMs: +sn.tClone.toFixed(1),
-      tickP50: +pct(tickBuf, 0.5).toFixed(2), tickP99: +pct(tickBuf, 0.99).toFixed(2), tickMax: +Math.max(0, ...tickBuf).toFixed(1), ...sizes(), pnl: +(agents.reduce((s, a) => s + a.eq - a.capital, 0) + SH.pnl).toFixed(2), born: seq.id, dead: SH.dead, evals: evalCount, trades: stats.ticks };
+      tickP50: +pct(tickBuf, 0.5).toFixed(2), tickP99: +pct(tickBuf, 0.99).toFixed(2), tickMax: +Math.max(0, ...tickBuf).toFixed(1), ...sizes(), pnl: +(agents.reduce((s, a) => s + a.eq - a.capital + (a.banked || 0), 0) + SH.pnl).toFixed(2), born: seq.id, dead: SH.dead, evals: evalCount, trades: stats.ticks };
     tickBuf = []; hourStats.push(h);
     if (h.h % 6 === 0 || h.h <= 2) console.log(`h${String(h.h).padStart(3)} heap ${h.heapMB}MB save ${(h.saveChars / 1e6).toFixed(2)}M(L${h.saveLevel}) snap ${(h.snapChars / 1e3).toFixed(0)}k json ${h.jsonMs}ms clone ${h.cloneMs}ms tick p50 ${h.tickP50} p99 ${h.tickP99} max ${h.tickMax}ms | tokens ${h.tokens} gy ${h.graveyard} trades ${h.trades} cooldown ${h.cooldown} dropped ${h.dropped} skip ${h.skipMints} | born ${h.born} dead ${h.dead} pnl ${h.pnl}`);
   }
@@ -205,7 +209,7 @@ const first6 = hourStats[5] || hourStats[0] || {}, last = hourStats[hourStats.le
 const report = { config: SK, wallSeconds: +wall.toFixed(1), simHours: SK.hours, ticksRun: stats.ticks, tickErrorsRpc: errs, rpc: { calls: rpcCalls, failed: rpcFailed }, badAccountsSkipped: stats.badAccounts || 0, faultsInjected: faults,
   violations: viol, firstExamples: first, worldSummary: wsum, roundTrips: RT, wakeLog, saveLevelMax, maxSaveChars, maxSnapshot: maxSnap, finalSnapshot: finalSnap,
   tickMs: { p50: Math.max(...hourStats.map(h => h.tickP50)), worstP99: Math.max(...hourStats.map(h => h.tickP99)), max: Math.max(...hourStats.map(h => h.tickMax)) }, peakHeapMB: Math.max(...hourStats.map(h => h.heapMB)), firstSixHours: first6, finalHour: last, hourly: hourStats,
-  population: { alive: agents.length, born: seq.id, dead: SH.dead, openPositions: agents.reduce((s, a) => s + a.positions.size, 0), closedAlive: agents.reduce((s, a) => s + a.closed, 0), deadClosed: deadAgg.closed, pnl: +(agents.reduce((s, a) => s + a.eq - a.capital, 0) + SH.pnl).toFixed(3) } };
+  population: { alive: agents.length, born: seq.id, dead: SH.dead, openPositions: agents.reduce((s, a) => s + a.positions.size, 0), closedAlive: agents.reduce((s, a) => s + a.closed, 0), deadClosed: deadAgg.closed, pnl: +(agents.reduce((s, a) => s + a.eq - a.capital + (a.banked || 0), 0) + SH.pnl).toFixed(3) } };
 if (SK.out) __fs.writeFileSync(SK.out, JSON.stringify(report, null, 1));
 if (process.env.SOAK_SNAP) __fs.writeFileSync(process.env.SOAK_SNAP, JSON.stringify(snapshot(true))); // a full dashboard snapshot, for rendering the page
 const nv = Object.keys(viol).length;

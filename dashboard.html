@@ -348,7 +348,7 @@ function glossary(s){
     drawdown:`How far equity has fallen from its highest point so far. "Max DD" is the worst such drop.`,
     kill:`An agent whose equity falls ${K}% below its capital is shut down at once and replaced. The dashed red line marks it.`,
     evaluation:`Every ${C.EVAL_MIN} minutes each squad is ranked by score. The leader (still ahead without its best trade) earns +${C.REWARD_SOL} SOL capital. The last agent that is behind its capital is cut, and so is an idle agent that is not ahead of its capital while squad-mates trade. An agent that is ahead of its capital is never cut for rank or idleness. Every cut or promotion is followed by a newcomer on the untested rung, bred from the squad's best agents most of the time and random otherwise.`,
-    ladder:`The ladder: every agent starts untested (tier 0). After ${C.MIN_TRADES_TO_JUDGE??3} closed trades it takes the first exam: ahead of its capital means tier 1, anything else means it is shut down. After ${C.TIER2_TRADES??12} closed trades it takes the second exam: still ahead without its best trade means tier 2, otherwise it is shut down. Losing ${Math.round(C.KILL_DRAWDOWN*100)}% of capital ends an agent at once, and agents bet less as they near that line or give back their peak.`,
+    ladder:`The ladder: every agent starts untested (tier 0). After ${C.MIN_TRADES_TO_JUDGE??3} closed trades it stops opening new trades, settles what it holds, and takes the first exam: ahead of its capital means tier 1, anything else means it is shut down. Every promotion is a fresh start: the profit is banked, the account goes back to ${C.START_SOL??10} SOL, and the trade count, best trade and drawdown restart. At tier 1 the second exam comes after ${C.TIER2_TRADES??12} trades at that tier: still ahead without its best trade means tier 2, otherwise it is shut down. Tier 2 is the top paper tier; a live tier would sit above it. Losing ${Math.round(C.KILL_DRAWDOWN*100)}% of the fresh account ends an agent at once, and agents bet less as they near that line or give back their peak.`,
     equity:'Cash plus what the open positions would sell for now.',
     roi:'Return on capital: equity divided by capital, minus 1. Capital grows when an agent wins a champion reward.',
     fee:'Fee level: how much priority fee and Jito tip the agent pays per transaction, from the cheapest on the market (0%) to the top (100%). Higher lands sooner and costs more.',
@@ -410,9 +410,10 @@ function standings(s){
         else add(2,'shield','Behind, but too young to cut.',`It can be cut in ${dur(minAge-age)}.`);
       }
       const T2=C.TIER2_TRADES||12;
-      if(a.closed<MIN)add(a.closed>=MIN-1?3.2:1.8,'exam','First exam ahead.',`${a.closed} of ${MIN} closed trades. At ${MIN} it must be ahead of its capital (now ${sgn(a.pnl,3)} SOL) or it is shut down; passing makes it tier 1.`);
+      if(a.judging)add(3.4,'exam','Exam due.',`Record complete (${a.closed} trades at this tier): it opens nothing new, closes what it holds, then the exam decides. Now ${sgn(a.pnl,3)} SOL against its ${f(a.capital,0)} SOL account.`);
+      else if((a.untested??((a.tier??0)===0))&&a.closed<MIN)add(a.closed>=MIN-1?3.2:1.8,'exam','First exam ahead.',`${a.closed} of ${MIN} closed trades. At ${MIN} it must be ahead of its capital (now ${sgn(a.pnl,3)} SOL) or it is shut down; passing makes it tier 1.`);
       else if(!(a.tier>=2)&&a.closed<T2)add(a.closed>=T2-2?2.6:1.4,'exam','Second exam ahead.',`${a.closed} of ${T2} closed trades. At ${T2} it must be ahead of its capital and still ahead without its best trade or it is shut down; passing makes it tier 2.`);
-      if(a!==champ&&a.roi<=0&&a.idleEvals>=IDLE-1&&!a.positions.length&&!(a.tradesWindow>0))
+      if(a!==champ&&a.roi<=0&&!(a.lifePnl>0)&&a.idleEvals>=IDLE-1&&!a.positions.length&&!(a.tradesWindow>0))
         add(a.idleEvals>=IDLE-1?3:1.5,'idle','Idle.',`No trades for ${a.idleEvals} evaluation${a.idleEvals===1?'':'s'}: cut at the next one if it still has none while squad-mates trade.`);
       if(dd>=K*.5)add(dd>=K*.75?4:2.5,'dd','Near the kill line.',`Down ${Math.round(dd*100)}% from its capital; ${Math.round(K*100)}% shuts it down.`);
       const eb=exBest(a);
@@ -511,7 +512,7 @@ function renderTiles(s){
   if(!host.children.length)host.innerHTML=TILES.map(k=>`<div class="tile" data-k="${k}"><div class="k"></div><div class="v"></div><div class="s"></div></div>`).join('');
   const t=s.totals,G=glossary(s);
   const dead=s.dead||{closed:s.graveyard.reduce((a,x)=>a+x.closed,0),wins:s.graveyard.reduce((a,x)=>a+x.wins,0)};
-  const closed=s.agents.reduce((a,x)=>a+x.closed,0)+dead.closed,wins=s.agents.reduce((a,x)=>a+x.wins,0)+dead.wins;
+  const closed=s.agents.reduce((a,x)=>a+(x.closedAll??x.closed),0)+dead.closed,wins=s.agents.reduce((a,x)=>a+x.wins,0)+dead.wins;
   const need=needOf(s),tested=s.agents.filter(a=>a.closed>=need),best=[...(tested.length?tested:s.agents)].sort((a,b)=>b.score-a.score)[0];
   const T={
    pnl:['Total paper P&amp;L',`<span class="${cls(t.pnl)}">${sgn(t.pnl,3)} SOL</span>`,`${s.solUsd?(t.pnl>=0?'+':'−')+'$'+f(Math.abs(t.pnl*s.solUsd),0)+' on paper · ':''}living ${sgn(t.livePnl,2)}, dead ${sgn(t.deadPnl,2)}`],
@@ -571,14 +572,14 @@ function placeRows(ol,list,s,st,withSquad,emptyText){
 }
 // ---- money, kept apart per group: what the tested agents hold, what the untested hold, what the terminated ones lost
 const sumBy=(list,k)=>list.reduce((x,a)=>x+(+a[k]||0),0);
-const moneyOf=list=>({n:list.length,cap:sumBy(list,'capital'),eq:sumBy(list,'equity'),pnl:sumBy(list,'pnl'),real:sumBy(list,'realized'),fees:sumBy(list,'fees')});
+const moneyOf=list=>({n:list.length,cap:sumBy(list,'capital'),eq:sumBy(list,'equity'),bank:sumBy(list,'banked'),pnl:sumBy(list,'pnl')+sumBy(list,'banked'),real:sumBy(list,'realizedAll')||sumBy(list,'realized'),fees:sumBy(list,'fees')});
 function moneyLine(m){return `<b>${m.n}</b> agent${m.n===1?'':'s'} · started with <b>${f(m.cap,2)}</b> SOL · worth now <b>${f(m.eq,2)}</b> SOL · P&amp;L <b class="${cls(m.pnl)}">${sgn(m.pnl,3)}</b> SOL`}
 function renderMoney(s,st){
   const slip=Object.values(st.rest).flat();
   const V=moneyOf(st.vet),P=moneyOf(st.proven),T=moneyOf(slip),U=moneyOf(st.untested),all=moneyOf(s.agents);
   const dead=s.dead||{pnl:s.graveyard.reduce((x,g)=>x+g.pnl,0),count:s.graveyard.length};
   const cell=(c,k,tag,m,tip)=>`<div class="mcell" style="--c:${c}"><div class="mk"><span data-tip="${esc(tip)}" tabindex="0">${k}</span><span>${tag}</span></div><div class="mv">${f(m.eq,2)} <small class="mute">SOL</small></div>`+
-    `<div class="ml"><span>started with</span><b>${f(m.cap,2)} SOL</b></div><div class="ml"><span>profit or loss</span><b class="${cls(m.pnl)}">${sgn(m.pnl,3)} SOL${m.cap?` (${pct(m.pnl/m.cap)})`:''}</b></div>`+
+    `<div class="ml"><span>fresh accounts</span><b>${f(m.cap,2)} SOL</b></div><div class="ml"><span>banked from earlier tiers</span><b class="${cls(m.bank)}">${sgn(m.bank,3)} SOL</b></div><div class="ml"><span>profit or loss, career</span><b class="${cls(m.pnl)}">${sgn(m.pnl,3)} SOL</b></div>`+
     `<div class="ml"><span>closed trades, net</span><b class="${cls(m.real)}">${sgn(m.real,3)} SOL</b></div><div class="ml"><span>fees paid</span><b>${f(m.fees,3)} SOL</b></div></div>`;
   const deadCell=`<div class="mcell" style="--c:var(--down)"><div class="mk"><span data-tip="Agents that were shut down. Their losses stay in the total." tabindex="0">Terminated</span><span>${dead.count} agent${dead.count===1?'':'s'}</span></div><div class="mv ${cls(dead.pnl)}">${sgn(dead.pnl,2)} <small class="mute">SOL</small></div><div class="ml"><span>profit or loss, all time</span><b class="${cls(dead.pnl)}">${sgn(dead.pnl,3)} SOL</b></div></div>`;
   const n=m=>`${m.n} agent${m.n===1?'':'s'}`;
@@ -861,6 +862,8 @@ function renderDrawer(s){
 // ---- main render
 function render(s,live){
   const t0=performance.now();
+  // Every promotion is a fresh start: show the numbers of the CURRENT tier (trades, realized P&L, wins) and keep the lifetime values and the banked profit next to them
+  for(const a of s.agents){if(a.tierClosed!==undefined&&!a._n){a._n=1;a.closedAll=a.closed;a.realizedAll=a.realized;a.closed=a.tierClosed;a.realized=a.tierRealized;a.wins=a.tierWins;}}
   const st=standings(s),byName=new Map(s.agents.map(a=>[a.name,a]));
   renderStatus(s,live);
   renderTiles(s);

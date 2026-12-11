@@ -28,16 +28,17 @@ ok(roundTrip(a, 41) && roundTrip(a, 41), 'two round trips closed');
 ok(untested(a) && !a.exam1, 'two closed trades: still untested, no exam yet');
 const logLen = events.length;
 ok(roundTrip(a, 46), 'third round trip closed (a win)');
-ok(!untested(a) && a.testedAt > 0, `third closed trade moves ${a.name} out of untested`);
+ok(examDue(a) && a.testedAt > 0 && untested(a), `third closed trade: ${a.name} opens nothing new and waits for its exam`);
+ok(typeof a.bestPnl === 'number' && Math.abs(a.bestPnl - Math.max(...a.book.map(r => r.pnl))) < 1e-4, `best trade tracked as a running maximum (${a.bestPnl.toFixed(4)})`);
 a.eq = equity(a); ladder();
+ok(!untested(a) && tierOf(a) === 1 && a.capital === CFG.START_SOL && tierClosed(a) === 0 && a.banked > 0, `the exam moves ${a.name} out of untested into a fresh tier-1 account (banked ${a.banked.toFixed(3)})`);
 ok(a.exam1 && fillWhy.NEW && fillWhy.NEW.some(w => w.name === a.name && w.moved), 'first exam passed: the move up is queued for the refill message');
 ok(events.slice(logLen).some(e => /finished testing/.test(e.text || e.msg || JSON.stringify(e))), 'event log says the agent finished testing');
-ok(typeof a.bestPnl === 'number' && Math.abs(a.bestPnl - Math.max(...a.book.map(r => r.pnl))) < 1e-4, `best trade tracked as a running maximum (${a.bestPnl.toFixed(4)})`);
 
 // ---- 2. the refill
 Math.random = realRandom; // a constant 0 would hang the gaussian in mutate()
 // make the other New Pairs agents tested too, leaving no untested agent
-for (const x of np) if (x !== a) x.closed = CFG.MIN_TRADES_TO_JUDGE;
+for (const x of np) if (x !== a) { x.closed = CFG.MIN_TRADES_TO_JUDGE; x.tier = 1; }
 const n0 = live('NEW').length;
 topUpUntested();
 const fresh = live('NEW').filter(untested);
@@ -48,7 +49,7 @@ topUpUntested();
 ok(live('NEW').length === n0 + CFG.UNTESTED_TARGET, 'a second call spawns nothing more');
 // the squad cap stops the refill
 CFG.SQUAD_MAX = live('MIGRATED').length;
-for (const x of live('MIGRATED')) x.closed = CFG.MIN_TRADES_TO_JUDGE;
+for (const x of live('MIGRATED')) { x.closed = CFG.MIN_TRADES_TO_JUDGE; x.tier = 1; }
 const m0 = live('MIGRATED').length;
 topUpUntested();
 ok(live('MIGRATED').length === m0, `squad cap ${CFG.SQUAD_MAX} respected: no refill when the squad is full`);
@@ -59,7 +60,7 @@ Math.random = () => 0; // the remaining sections need every order to land
 const mkA = (squad, name, pnls, eqExtra = 0) => {
   const x = newAgent(squad, randomGenes(squad), [], 1, 'Random');
   x.closed = pnls.length; x.realized = pnls.reduce((s, v) => s + v, 0); x.eq = x.capital + x.realized + eqExtra; x.maxDD = 0;
-  x.book = pnls.map(p => ({ pnl: p })); x.bestPnl = Math.max(...pnls);
+  x.book = pnls.map(p => ({ pnl: p })); x.bestPnl = Math.max(...pnls); x.tier = pnls.length >= CFG.MIN_TRADES_TO_JUDGE ? 1 : 0;
   return x;
 };
 const lucky = mkA('FINAL', 'lucky', [3.0, -0.4, -0.3]);      // +2.3 SOL but only because of one trade
