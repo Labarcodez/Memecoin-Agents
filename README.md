@@ -120,7 +120,7 @@ automatically); Tatum's public gateway allows only 5 calls a minute, too few for
 - A paper buy never reaches the chain, so before selling, the engine adds the position's own SOL back into the reserves. That way price impact is charged once, not twice.
 
 **Coins it won't trade.**
-- pump.fun's "mayhem mode" coins (about 60% of launches) are traded like any other coin, with their own pricing rules (details in the mayhem notes): their curve holds almost no real SOL, so a sell can never pay out more than the real SOL in the curve, and the mayhem agent's own trades reset the virtual reserves (price jumps); their PumpSwap pools are priced on vault quote + Pool.virtual_quote_reserves, as are all pools now.
+- pump.fun's "mayhem mode" coins (about 60% of launches) are **not traded** (11 Dec 2026; set `SKIP_MAYHEM=0` to trade them again): the launch feed counts them and drops them, and no agent can open a position in one. The pricing code for them stays in the engine for positions opened with the switch off. Old notes: pump.fun's "mayhem mode" coins (about 60% of launches) are traded like any other coin, with their own pricing rules (details in the mayhem notes): their curve holds almost no real SOL, so a sell can never pay out more than the real SOL in the curve, and the mayhem agent's own trades reset the virtual reserves (price jumps); their PumpSwap pools are priced on vault quote + Pool.virtual_quote_reserves, as are all pools now.
 - Coins quoted in anything other than SOL are skipped.
 - The dashboard counts both.
 

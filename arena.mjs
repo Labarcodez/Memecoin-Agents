@@ -59,6 +59,7 @@ const CFG = {
   KILL_DRAWDOWN: num('KILL_DRAWDOWN', 0.4),
   REWARD_SOL: num('REWARD_SOL', 2),
   MIN_TRADES_TO_JUDGE: num('MIN_TRADES_TO_JUDGE', 3),
+  SKIP_MAYHEM: num('SKIP_MAYHEM', 1) !== 0, // never open a position in a pump.fun mayhem-mode coin (set SKIP_MAYHEM=0 to trade them again); an open position can still be sold
   UNTESTED_TARGET: num('UNTESTED_TARGET', 15), // the ladder's bottom rung: every squad always holds this many untested agents; each one that moves up or is shut down is replaced at once
   TIER2_TRADES: num('TIER2_TRADES', 12), // second exam: closed trades before a tier-1 agent is judged for tier 2
   SQUAD_MAX: num('SQUAD_MAX', 60), // living agents per squad on all rungs together: the refill stops here
@@ -193,7 +194,7 @@ const dropped = new Map(); // mint -> time dropped, avoids re-adding dead tokens
 const stats = { ticks: 0, rpcCalls: 0, rpcErrors: 0, rpcMs: 0, gtCalls: 0, gtErrors: 0, lastTickMs: 0, discovered: 0, graduations: 0, lastError: '' };
 const migrationQueue = new Map();
 // Coins the engine can't price correctly are never traded: curves quoted in another token (USDC, other pump coins),
-// because the math here is in SOL. pump.fun "mayhem mode" coins (about 60% of launches) ARE traded: their curve is the
+// because the math here is in SOL. pump.fun "mayhem mode" coins (about 60% of launches) are NOT traded by default (SKIP_MAYHEM, 11 Dec 2026: the user judged them scams); when SKIP_MAYHEM=0 their curve is the
 // usual constant product on virtual reserves with a sell capped by the REAL SOL in the curve (tiny), and their PumpSwap
 // pool is priced on vault quote + Pool.virtual_quote_reserves (see refreshMarket, quoteSell and tests/t6.js).
 const skipMints = new Map(); // mint -> reason
@@ -1026,7 +1027,7 @@ function closePosition(a, p, t, reason, proceeds, sellFees, x) {
 const fillSell = (a, o, force = false) => trySell(a, o, force) === 'done';
 
 function decide() {
-  const pool = [...tokens.values()].filter(priced);
+  const pool = [...tokens.values()].filter(t => priced(t) && !(CFG.SKIP_MAYHEM && t.mayhem)); // mayhem-mode coins are never bought
   for (const a of agents) {
     if (!a.alive) continue;
     for (const p of a.positions.values()) {
@@ -1647,7 +1648,7 @@ async function feedLoop(onNewToken, onMigration) {
 //      feedLoop(feedOnNewToken, feedOnMigration);
 function feedOnNewToken(e) {
   if (e.quoteMint !== WSOL) { stats.wsSkipQuote = (stats.wsSkipQuote || 0) + 1; return; } // curve math here is SOL-only
-  if (e.mayhem) stats.wsMayhem = (stats.wsMayhem || 0) + 1; // traded like any other coin; the flag is re-read from the curve account every tick
+  if (e.mayhem) { stats.wsMayhem = (stats.wsMayhem || 0) + 1; if (CFG.SKIP_MAYHEM) return; } // mayhem-mode launches are counted but not tracked or traded (SKIP_MAYHEM=0 trades them)
   if (tokens.has(e.mint) || skipMints.has(e.mint)) return;
   const d = dropped.get(e.mint), dAt = typeof d === 'number' ? d : (d && d.at) || 0; // dropped holds a time or {at, venue, ath}
   if (dAt && now() - dAt < 10 * 60e3) return;
@@ -1656,12 +1657,14 @@ function feedOnNewToken(e) {
     createdAt: e.createdAt || now(), firstSeen: now(), migratedAt: 0, supply: e.supply || 1e9, src: 'ws',
     price: 0, mcap: 0, progress: 0, q: 0, hist: [], ath: d && d.venue === 'curve' ? d.ath || 0 : 0, lastChange: now(), updatedAt: 0,
     complete: false, migrating: false, dead: false, mayhem: !!e.mayhem, cashback: !!e.cashback,
+    creator: e.creator || '', devBuy: e.buySol || 0, // who launched it and how much SOL the creator bought in the launch tx (recorded for research)
   });
   stats.discovered++;
 }
 function feedOnMigration(m) {
   if (m.quoteMint !== WSOL) return;
   const t = tokens.get(m.mint);
+  if (!t && m.mayhem && CFG.SKIP_MAYHEM) return; // a mayhem-mode pool is not tracked or traded
   if (t) { if (m.mayhem) t.mayhem = true; if (t.venue === 'curve') switchToAmm(t, m.pool, m.migratedAt); return; }
   // Mayhem-mode pools graduate with ~0.05-6 SOL in the vault; refreshMarket prices them on vault + Pool.virtual_quote_reserves.
   if (skipMints.has(m.mint)) return;
