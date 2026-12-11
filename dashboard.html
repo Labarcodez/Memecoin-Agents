@@ -20,6 +20,24 @@ button{font:inherit;color:inherit}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 
+
+/* tabs: one view at a time, so nothing is crammed onto a single page */
+.tabbar{position:sticky;top:0;z-index:20;background:var(--bg);border-bottom:1px solid var(--line);margin:0 -20px;padding:0 20px;display:flex;gap:4px;overflow-x:auto;scrollbar-width:none}
+.tabbar::-webkit-scrollbar{display:none}
+.tab{all:unset;box-sizing:border-box;cursor:pointer;white-space:nowrap;padding:11px 16px;font:600 13.5px/1.2 var(--display);color:var(--mute);border-bottom:3px solid transparent;display:inline-flex;align-items:center;gap:8px}
+.tab:hover{color:var(--ink)}
+.tab[aria-selected="true"]{color:var(--ink);border-bottom-color:var(--accent)}
+.tab:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:4px}
+.tab .n{font:500 11.5px var(--mono);color:var(--mute);background:var(--panel);border:1px solid var(--line);border-radius:99px;padding:1px 7px}
+.tab.live{--tc:#e879f9}
+.tab.live[aria-selected="true"]{border-bottom-color:var(--tc);color:var(--tc)}
+.tab.live .n{border-color:var(--tc);color:var(--tc)}
+.tab.live .n.bad{border-color:var(--down);color:var(--down)}
+.tabpanel{display:grid;gap:18px;min-width:0}
+.tabpanel[hidden]{display:none}
+.panelnote{color:var(--mute);margin:0;max-width:78ch}
+@media (max-width:700px){.tabbar{margin:0 -12px;padding:0 12px}.tab{padding:10px 12px;font-size:13px}}
+
 /* header */
 .top{display:flex;flex-wrap:wrap;gap:10px 24px;align-items:center;justify-content:space-between;padding:14px 20px;border-bottom:1px solid var(--line)}
 .brand{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
@@ -295,9 +313,16 @@ td.wrapcell{white-space:normal;min-width:200px}
 </header>
 
 <main>
-  <section class="tiles" id="tiles" aria-label="Summary"></section>
+  <nav class="tabbar" role="tablist" aria-label="Dashboard sections" id="tabbar">
+    <button class="tab" role="tab" id="tabb-overview" data-tab="overview" aria-controls="tab-overview" aria-selected="true">Overview</button>
+    <button class="tab" role="tab" id="tabb-agents" data-tab="agents" aria-controls="tab-agents" aria-selected="false" tabindex="-1">Agents <span class="n" id="tabAgentsN"></span></button>
+    <button class="tab live" role="tab" id="tabb-live" data-tab="live" aria-controls="tab-live" aria-selected="false" tabindex="-1">Live tier <span class="n" id="tabLiveN"></span></button>
+    <button class="tab" role="tab" id="tabb-market" data-tab="market" aria-controls="tab-market" aria-selected="false" tabindex="-1">Market</button>
+    <button class="tab" role="tab" id="tabb-history" data-tab="history" aria-controls="tab-history" aria-selected="false" tabindex="-1">History &amp; costs</button>
+  </nav>
 
-  <details class="guide" id="guide"><summary>How the arena works and what the numbers mean</summary><dl id="glossary"></dl></details>
+  <div class="tabpanel" id="tab-overview" role="tabpanel" aria-labelledby="tabb-overview" tabindex="0">
+  <section class="tiles" id="tiles" aria-label="Summary"></section>
 
   <section class="card" aria-labelledby="hPnl">
     <div class="card-h"><h2 id="hPnl">Paper P&amp;L over time, all agents ever born</h2><div class="legend" id="pnlLegend" aria-label="Show or hide lines"></div></div>
@@ -310,6 +335,10 @@ td.wrapcell{white-space:normal;min-width:200px}
     <div class="money" id="money"></div>
   </section>
 
+  <details class="guide" id="guide"><summary>How the arena works and what the numbers mean</summary><dl id="glossary"></dl></details>
+  </div>
+
+  <div class="tabpanel" id="tab-agents" role="tabpanel" aria-labelledby="tabb-agents" tabindex="0" hidden>
   <section class="card" id="vetBox" aria-labelledby="hVet">
     <h2 id="hVet">Tier 2: veterans <span id="vetN"></span></h2>
     <p class="note" id="vetNote"></p>
@@ -334,6 +363,10 @@ td.wrapcell{white-space:normal;min-width:200px}
     <div class="squads" id="squads"></div>
   </section>
 
+  </div>
+
+  <div class="tabpanel" id="tab-live" role="tabpanel" aria-labelledby="tabb-live" tabindex="0" hidden>
+  <p class="panelnote" id="liveNA" hidden>The live tier is not part of this saved snapshot. Open the running arena to use it.</p>
   <section class="livebox" id="liveBox" aria-labelledby="hLive" hidden>
     <div class="live-top">
       <h2 id="hLive">Live tier <span>live balance, kept apart from the paper arena</span></h2>
@@ -368,6 +401,9 @@ td.wrapcell{white-space:normal;min-width:200px}
     <section aria-labelledby="hLiveGrave"><h3 id="hLiveGrave">Live graveyard: retired live agents</h3><div class="wrap tall"><table id="liveGrave" aria-label="Retired live agents"></table></div></section>
   </section>
 
+  </div>
+
+  <div class="tabpanel" id="tab-market" role="tabpanel" aria-labelledby="tabb-market" tabindex="0" hidden>
   <section class="card" aria-labelledby="hBoard">
     <div class="card-h"><h2 id="hBoard">Tokens being watched</h2><p class="sub" id="boardNote"></p></div>
     <div class="wrap"><table id="board"></table></div>
@@ -378,6 +414,9 @@ td.wrapcell{white-space:normal;min-width:200px}
     <div class="card"><h2>Evolution &amp; learning log</h2><div class="feed" id="log"></div></div>
   </section>
 
+  </div>
+
+  <div class="tabpanel" id="tab-history" role="tabpanel" aria-labelledby="tabb-history" tabindex="0" hidden>
   <section class="card" aria-labelledby="hTree">
     <div class="card-h"><h2 id="hTree">Lifelines and lineage</h2><p class="sub">Each bar is one agent, from birth to death or now. Vertical ticks link a child to its parents. Faded bars are terminated agents; select one for its record.</p></div>
     <div id="tree"></div>
@@ -389,6 +428,8 @@ td.wrapcell{white-space:normal;min-width:200px}
     <div class="card"><h2>Where the money goes</h2><div class="wrap"><table id="costs"></table></div></div>
     <div class="card"><h2>Fee market &amp; data usage</h2><div id="feemkt" class="fm"></div></div>
   </section>
+  </div>
+
   <p class="foot">Paper trading only: fills are simulated against live pump.fun bonding-curve and PumpSwap reserves when the transaction lands (one tick or later after the decision), with DEX fees, network base fee, priority fee, Jito tip, token-account rent and slippage checks. No wallet or real order is involved.</p>
 </main>
 
@@ -1017,8 +1058,10 @@ function liveAgentCard(a,Lv){
 }
 function renderLive(s,liveFlag){
   const Lv=s.live,box=$('liveBox');
-  if(!Lv){box.hidden=true;return}
-  box.hidden=false;
+  const nb=$('tabLiveN'),na=$('liveNA');
+  if(!Lv){box.hidden=true;na.hidden=false;nb.textContent='';return}
+  box.hidden=false;na.hidden=true;
+  {const halted=!!Lv.halt,txt=halted?'HALTED':Lv.mode==='off'?'OFF':'SHADOW';if(nb.textContent!==txt)nb.textContent=txt;nb.classList.toggle('bad',halted)}
   sqNames=s.squads||{};
   const lim=Lv.limits,off=Lv.mode==='off',bank=Lv.bank;
   const ban=$('liveBanner');if(put(ban,esc(Lv.banner)))ban.className='live-banner'+(off?' off':'');
@@ -1122,6 +1165,7 @@ function render(s,live){
   for(const a of s.agents){if(a.tierClosed!==undefined&&!a._n){a._n=1;a.closedAll=a.closed;a.realizedAll=a.realized;a.closed=a.tierClosed;a.realized=a.tierRealized;a.wins=a.tierWins;}}
   const st=standings(s),byName=new Map(s.agents.map(a=>[a.name,a]));
   renderStatus(s,live);
+  {const n=$('tabAgentsN'),v=String(s.agents.length);if(n.textContent!==v)n.textContent=v}
   renderTiles(s);
   if(changed('gloss',JSON.stringify([s.cfg.KILL_DRAWDOWN,s.cfg.EVAL_MIN,s.cfg.REWARD_SOL,s.cfg.START_SOL])))renderGlossary(s);
   pnlChart(s);
@@ -1154,6 +1198,34 @@ async function poll(){
 if(window.__SNAPSHOT__)show(window.__SNAPSHOT__,false);
 else if(window.__ARENA_SUBSCRIBE__)window.__ARENA_SUBSCRIBE__(s=>show(s,true));
 else poll();
+
+// ---- tabs: one section at a time; the choice is remembered, and the charts are redrawn at their real width when a tab is opened
+const TABS=['overview','agents','live','market','history'];
+let curTab='overview';
+function setTab(name,focus){
+  if(!TABS.includes(name))name='overview';
+  curTab=name;
+  for(const t of TABS){
+    const on=t===name,b=$('tabb-'+t),p=$('tab-'+t);
+    b.setAttribute('aria-selected',on?'true':'false');b.tabIndex=on?0:-1;p.hidden=!on;
+  }
+  try{localStorage.setItem('arenaTab',name)}catch{}
+  if(focus)$('tabb-'+name).focus();
+  if(last){for(const k of ['pnl','tree','dChart'])sigs.delete(k);render(last,lastLive)}
+}
+(function(){
+  const bar=$('tabbar');
+  bar.addEventListener('click',e=>{const b=e.target.closest('.tab');if(b)setTab(b.dataset.tab)});
+  bar.addEventListener('keydown',e=>{
+    const i=TABS.indexOf(curTab);let j=-1;
+    if(e.key==='ArrowRight')j=(i+1)%TABS.length;else if(e.key==='ArrowLeft')j=(i+TABS.length-1)%TABS.length;else if(e.key==='Home')j=0;else if(e.key==='End')j=TABS.length-1;
+    if(j>=0){e.preventDefault();setTab(TABS[j],true)}
+  });
+  let t='';try{t=localStorage.getItem('arenaTab')||''}catch{}
+  const h=(location.hash.match(/tab=([a-z]+)/)||[])[1];
+  curTab=TABS.includes(h)?h:TABS.includes(t)?t:'overview';
+  for(const x of TABS){const on=x===curTab;$('tabb-'+x).setAttribute('aria-selected',on?'true':'false');$('tabb-'+x).tabIndex=on?0:-1;$('tab-'+x).hidden=!on}
+})();
 let rq=0;addEventListener('resize',()=>{cancelAnimationFrame(rq);rq=requestAnimationFrame(()=>{if(last){sigs.delete('pnl');sigs.delete('tree');sigs.delete('dChart');render(last,lastLive)}})});
 </script>
 </body>
