@@ -239,25 +239,31 @@ td.wrapcell{white-space:normal;min-width:200px}
   </section>
 
   <section class="card" id="moneyBox" aria-labelledby="hMoney">
-    <h2 id="hMoney">Money by group</h2>
+    <h2 id="hMoney">Money by tier</h2>
     <p class="note" id="moneyNote"></p>
     <div class="money" id="money"></div>
   </section>
 
+  <section class="card" id="vetBox" aria-labelledby="hVet">
+    <h2 id="hVet">Tier 2: veterans <span id="vetN"></span></h2>
+    <p class="note" id="vetNote"></p>
+    <p class="gmoney" id="vetMoney"></p>
+    <ol class="alist agrid" id="vet"></ol>
+  </section>
   <section class="card" id="provenBox" aria-labelledby="hProven">
-    <h2 id="hProven">Profitable traders <span id="provenN"></span></h2>
+    <h2 id="hProven">Tier 1: proven <span id="provenN"></span></h2>
     <p class="note" id="provenNote"></p>
     <p class="gmoney" id="provenMoney"></p>
     <ol class="alist agrid" id="proven"></ol>
   </section>
   <section class="card" id="untestedBox" aria-labelledby="hUntested">
-    <h2 id="hUntested">Untested <span id="untestedN"></span></h2>
+    <h2 id="hUntested">Tier 0: untested <span id="untestedN"></span></h2>
     <p class="note" id="untestedNote"></p>
     <p class="gmoney" id="untestedMoney"></p>
     <ol class="alist agrid" id="untested"></ol>
   </section>
   <section aria-labelledby="hRest">
-    <h2 class="sect" id="hRest">Tested and not profitable, by squad</h2>
+    <h2 class="sect" id="hRest">Slipping: tier 1 or 2 but behind their capital, by squad</h2>
     <p class="note" id="standNote"></p>
     <div class="squads" id="squads"></div>
   </section>
@@ -341,7 +347,8 @@ function glossary(s){
     score:`How agents are ranked inside a squad: profit as a share of the ${C.START_SOL} SOL starting capital, minus half the agent's worst drop from a peak. Champion rewards do not count as profit.`,
     drawdown:`How far equity has fallen from its highest point so far. "Max DD" is the worst such drop.`,
     kill:`An agent whose equity falls ${K}% below its capital is shut down at once and replaced. The dashed red line marks it.`,
-    evaluation:`Every ${C.EVAL_MIN} minutes each squad is ranked by score. The leader earns +${C.REWARD_SOL} SOL capital. The last agent is cut if its score is negative after ${C.MIN_TRADES_TO_JUDGE??3}+ trades, and agents with no trades for ${C.IDLE_EVALS??2} evaluations (while squad-mates trade) are cut too. Each cut agent is replaced by a child of the squad's two best agents, or now and then by a random newcomer.`,
+    evaluation:`Every ${C.EVAL_MIN} minutes each squad is ranked by score. The leader (still ahead without its best trade) earns +${C.REWARD_SOL} SOL capital. The last agent that is behind its capital is cut, and so is an idle agent that is not ahead of its capital while squad-mates trade. An agent that is ahead of its capital is never cut for rank or idleness. Every cut or promotion is followed by a newcomer on the untested rung, bred from the squad's best agents most of the time and random otherwise.`,
+    ladder:`The ladder: every agent starts untested (tier 0). After ${C.MIN_TRADES_TO_JUDGE??3} closed trades it takes the first exam: ahead of its capital means tier 1, anything else means it is shut down. After ${C.TIER2_TRADES??12} closed trades it takes the second exam: still ahead without its best trade means tier 2, otherwise it is shut down. Losing ${Math.round(C.KILL_DRAWDOWN*100)}% of capital ends an agent at once, and agents bet less as they near that line or give back their peak.`,
     equity:'Cash plus what the open positions would sell for now.',
     roi:'Return on capital: equity divided by capital, minus 1. Capital grows when an agent wins a champion reward.',
     fee:'Fee level: how much priority fee and Jito tip the agent pays per transaction, from the cheapest on the market (0%) to the top (100%). Higher lands sooner and costs more.',
@@ -397,12 +404,15 @@ function standings(s){
       }else if(crown&&a===list[0]){
         add(.5,'lead','First, unrewarded.',a.closed<MIN?`Needs ${MIN} closed trades before it can earn the +${C.REWARD_SOL} SOL.`:a.score<=0?`Needs a positive score to earn the +${C.REWARD_SOL} SOL.`:`Ahead only because of its best trade: without it the score is ${sgn(a.robust??0,3)}, so no reward.`);
       }
-      if(a===worst&&a!==champ&&a.score<0){
-        if(a.closed>=MIN&&age>=minAge)add(5,'cut','Next to be cut.',`Last in the squad with a negative score (${sgn(a.score,3)}) after ${a.closed} trades.`);
-        else if(a.closed<MIN)add(2,'shield','Last, but protected.',`Cannot be cut until it has ${MIN} closed trades (it has ${a.closed}).`);
-        else add(2,'shield','Last, but too young to cut.',`It can be cut in ${dur(minAge-age)}.`);
+      const behind=list.filter(x=>x.closed>=MIN&&x.roi<0),lastBehind=behind[behind.length-1];
+      if(a===lastBehind&&a!==champ){
+        if(age>=minAge)add(5,'cut','Next to be cut.',`Last among the squad's agents that are behind their capital (${sgn(a.pnl,3)} SOL) after ${a.closed} trades.`);
+        else add(2,'shield','Behind, but too young to cut.',`It can be cut in ${dur(minAge-age)}.`);
       }
-      if(a!==champ&&a.idleEvals>=IDLE-1&&!a.positions.length&&!(a.tradesWindow>0))
+      const T2=C.TIER2_TRADES||12;
+      if(a.closed<MIN)add(a.closed>=MIN-1?3.2:1.8,'exam','First exam ahead.',`${a.closed} of ${MIN} closed trades. At ${MIN} it must be ahead of its capital (now ${sgn(a.pnl,3)} SOL) or it is shut down; passing makes it tier 1.`);
+      else if(!(a.tier>=2)&&a.closed<T2)add(a.closed>=T2-2?2.6:1.4,'exam','Second exam ahead.',`${a.closed} of ${T2} closed trades. At ${T2} it must be ahead of its capital and still ahead without its best trade or it is shut down; passing makes it tier 2.`);
+      if(a!==champ&&a.roi<=0&&a.idleEvals>=IDLE-1&&!a.positions.length&&!(a.tradesWindow>0))
         add(a.idleEvals>=IDLE-1?3:1.5,'idle','Idle.',`No trades for ${a.idleEvals} evaluation${a.idleEvals===1?'':'s'}: cut at the next one if it still has none while squad-mates trade.`);
       if(dd>=K*.5)add(dd>=K*.75?4:2.5,'dd','Near the kill line.',`Down ${Math.round(dd*100)}% from its capital; ${Math.round(K*100)}% shuts it down.`);
       const eb=exBest(a);
@@ -411,15 +421,17 @@ function standings(s){
       out.sort((x,y)=>y.sev-x.sev);fate.set(a.name,out);
     });
   }
-  // the three groups the page shows: profitable (judged and ahead), untested (too few trades to judge), everything else by squad
-  const proven=s.agents.filter(a=>a.closed>=MIN&&a.roi>0).sort((a,b)=>b.score-a.score);
-  const untested=s.agents.filter(a=>a.closed<MIN).sort((a,b)=>b.closed-a.closed||b.roi-a.roi);
+  // the ladder: tier 2 (passed both exams and ahead), tier 1 (passed the first exam and ahead), tier 0 (untested); tier 1 or 2 agents that fell behind their capital are listed by squad
+  const T=a=>a.tier??(a.closed<MIN?0:1);
+  const vet=s.agents.filter(a=>T(a)===2&&a.roi>0).sort((a,b)=>b.score-a.score);
+  const proven=s.agents.filter(a=>T(a)===1&&a.roi>0).sort((a,b)=>b.score-a.score);
+  const untested=s.agents.filter(a=>T(a)===0).sort((a,b)=>b.closed-a.closed||b.roi-a.roi);
   const rest={},group=new Map();
-  for(const key of Object.keys(s.squads))rest[key]=lists[key].filter(a=>a.closed>=MIN&&a.roi<=0);
+  for(const key of Object.keys(s.squads))rest[key]=lists[key].filter(a=>T(a)>=1&&a.roi<=0);
   const tag=(list,id,label)=>list.forEach(a=>group.set(a.name,{id,label,names:list.map(x=>x.name)}));
-  tag(proven,'proven','Profitable trader');tag(untested,'untested','Untested');
-  for(const key of Object.keys(rest))tag(rest[key],key,'Tested, not profitable');
-  return {lists,fate,rank,proven,untested,rest,group,need:MIN};
+  tag(vet,'vet','Tier 2 veteran');tag(proven,'proven','Tier 1 proven');tag(untested,'untested','Tier 0 untested');
+  for(const key of Object.keys(rest))tag(rest[key],key,'Slipping');
+  return {lists,fate,rank,vet,proven,untested,rest,group,need:MIN,tier2:C.TIER2_TRADES||12};
 }
 
 // ---- tooltip for terms (hover and keyboard focus)
@@ -562,31 +574,36 @@ const sumBy=(list,k)=>list.reduce((x,a)=>x+(+a[k]||0),0);
 const moneyOf=list=>({n:list.length,cap:sumBy(list,'capital'),eq:sumBy(list,'equity'),pnl:sumBy(list,'pnl'),real:sumBy(list,'realized'),fees:sumBy(list,'fees')});
 function moneyLine(m){return `<b>${m.n}</b> agent${m.n===1?'':'s'} · started with <b>${f(m.cap,2)}</b> SOL · worth now <b>${f(m.eq,2)}</b> SOL · P&amp;L <b class="${cls(m.pnl)}">${sgn(m.pnl,3)}</b> SOL`}
 function renderMoney(s,st){
-  const tested=[...st.proven,...Object.values(st.rest).flat()],notProfit=Object.values(st.rest).flat();
-  const P=moneyOf(st.proven),T=moneyOf(notProfit),U=moneyOf(st.untested),all=moneyOf(s.agents);
+  const slip=Object.values(st.rest).flat();
+  const V=moneyOf(st.vet),P=moneyOf(st.proven),T=moneyOf(slip),U=moneyOf(st.untested),all=moneyOf(s.agents);
   const dead=s.dead||{pnl:s.graveyard.reduce((x,g)=>x+g.pnl,0),count:s.graveyard.length};
   const cell=(c,k,tag,m,tip)=>`<div class="mcell" style="--c:${c}"><div class="mk"><span data-tip="${esc(tip)}" tabindex="0">${k}</span><span>${tag}</span></div><div class="mv">${f(m.eq,2)} <small class="mute">SOL</small></div>`+
     `<div class="ml"><span>started with</span><b>${f(m.cap,2)} SOL</b></div><div class="ml"><span>profit or loss</span><b class="${cls(m.pnl)}">${sgn(m.pnl,3)} SOL${m.cap?` (${pct(m.pnl/m.cap)})`:''}</b></div>`+
     `<div class="ml"><span>closed trades, net</span><b class="${cls(m.real)}">${sgn(m.real,3)} SOL</b></div><div class="ml"><span>fees paid</span><b>${f(m.fees,3)} SOL</b></div></div>`;
   const deadCell=`<div class="mcell" style="--c:var(--down)"><div class="mk"><span data-tip="Agents that were shut down. Their losses stay in the total." tabindex="0">Terminated</span><span>${dead.count} agent${dead.count===1?'':'s'}</span></div><div class="mv ${cls(dead.pnl)}">${sgn(dead.pnl,2)} <small class="mute">SOL</small></div><div class="ml"><span>profit or loss, all time</span><b class="${cls(dead.pnl)}">${sgn(dead.pnl,3)} SOL</b></div></div>`;
-  put($('money'),cell('var(--up)','Profitable traders',`${P.n} agent${P.n===1?'':'s'}`,P,'Money held by living agents that are judged (enough closed trades) and ahead of their capital.')+
-    cell('#8a93ab','Tested, not profitable',`${T.n} agent${T.n===1?'':'s'}`,T,'Money held by living agents that are judged but not ahead of their capital.')+
-    cell('#6ea8fe','Untested',`${U.n} agent${U.n===1?'':'s'}`,U,'Money held by living agents with too few closed trades to judge. Kept apart so a lucky first trade does not look like skill.')+deadCell);
-  put($('moneyNote'),`Living money is split by group: <b>tested</b> agents (${tested.length}: ${f(P.eq+T.eq,2)} SOL worth, ${sgn(P.pnl+T.pnl,3)} SOL P&amp;L) and <b>untested</b> agents (${U.n}: ${f(U.eq,2)} SOL worth, ${sgn(U.pnl,3)} SOL P&amp;L). Living agents together are ${sgn(all.pnl,3)} SOL; with the terminated agents the total is ${sgn(all.pnl+dead.pnl,3)} SOL, the number in the first tile. Paper money only.`);
-  put($('provenMoney'),moneyLine(P));put($('untestedMoney'),moneyLine(U));
+  const n=m=>`${m.n} agent${m.n===1?'':'s'}`;
+  put($('money'),cell('#f5c542','Tier 2: veterans',n(V),V,'Agents that passed both exams and are ahead of their capital.')+
+    cell('var(--up)','Tier 1: proven',n(P),P,'Agents that passed the first exam and are ahead of their capital.')+
+    cell('#8a93ab','Slipping',n(T),T,'Tier 1 or 2 agents that have fallen behind their capital. They can be cut at the next evaluation.')+
+    cell('#6ea8fe','Tier 0: untested',n(U),U,'Money held by living agents that have not finished their first exam. Kept apart so a lucky first trade does not look like skill.')+deadCell);
+  const up=[V,P,T];const upEq=up.reduce((x,m)=>x+m.eq,0),upPnl=up.reduce((x,m)=>x+m.pnl,0),upN=up.reduce((x,m)=>x+m.n,0);
+  put($('moneyNote'),`Living money is split by rung of the ladder: agents that passed an exam (${upN}: ${f(upEq,2)} SOL worth, ${sgn(upPnl,3)} SOL P&amp;L) and untested agents (${U.n}: ${f(U.eq,2)} SOL worth, ${sgn(U.pnl,3)} SOL P&amp;L). Living agents together are ${sgn(all.pnl,3)} SOL; with the terminated agents the total is ${sgn(all.pnl+dead.pnl,3)} SOL, the number in the first tile. Paper money only.`);
+  put($('vetMoney'),moneyLine(V));put($('provenMoney'),moneyLine(P));put($('untestedMoney'),moneyLine(U));
 }
 function renderGroups(s,st){
   const C=s.cfg,G=glossary(s),need=st.need,focused=document.activeElement;
   const alive=new Set(s.agents.map(a=>a.name));
   for(const [n,li] of rows)if(!alive.has(n)){li.remove();rows.delete(n)}
-  put($('provenN'),st.proven.length?`(${st.proven.length})`:'');
+  put($('vetN'),st.vet.length?`(${st.vet.length})`:'');put($('provenN'),st.proven.length?`(${st.proven.length})`:'');
   put($('untestedN'),st.untested.length?`(${st.untested.length})`:'');
-  put($('provenNote'),`Living agents that are ahead of their starting capital after at least ${need} closed trades, ranked by ${term('score',G.score)}. Check “without best trade”: if it is zero or negative, the profit came from one lucky trade.`);
-  put($('untestedNote'),`Fewer than ${need} closed trades, too few for the engine to judge them. They may be waiting for a setup, or have one or two results, which can be luck either way. They cannot be cut for a negative score yet. ${C.UNTESTED_TARGET?`When one finishes testing it moves out, and a newcomer starts in the same squad, so each squad keeps at least ${C.UNTESTED_TARGET} untested (up to ${C.SQUAD_MAX} living agents per squad).`:''}`);
+  put($('vetNote'),`Agents that passed the second exam: ${st.tier2} closed trades, ahead of their capital and still ahead without their best trade. They breed the newcomers and the squad champion earns the +${C.REWARD_SOL} SOL. They are shut down only if they fall behind their capital and rank last, or lose ${Math.round(C.KILL_DRAWDOWN*100)}% of it.`);
+  put($('provenNote'),`Agents that passed the first exam: ${need} closed trades and ahead of their capital. At ${st.tier2} closed trades they take the second exam; failing it shuts them down. Ranked by ${term('score',G.score)}. Check “without best trade”: if it is zero or negative, the profit came from one lucky trade.`);
+  put($('untestedNote'),`The bottom rung: fewer than ${need} closed trades. At ${need} each agent takes the first exam: ahead of its capital moves it up to tier 1, anything else shuts it down. Either way a newcomer starts in the same squad, so every squad always holds ${C.UNTESTED_TARGET||15} untested agents (up to ${C.SQUAD_MAX} living agents per squad). Agents that are idle while squad-mates trade and not ahead of their capital are cut at the next evaluation.`);
   put($('standNote'),`The squad each agent belongs to still decides its fate: the number before the name is its place in the whole squad by score. At each ${term('evaluation',G.evaluation)} the squad leader earns +${C.REWARD_SOL} SOL and the last can be cut. Select an agent for its full record.`);
   renderMoney(s,st);
-  placeRows($('proven'),st.proven,s,st,true,`No agent is ahead after ${need} or more closed trades yet.`);
-  placeRows($('untested'),st.untested,s,st,true,`Every living agent has at least ${need} closed trades.`);
+  placeRows($('vet'),st.vet,s,st,true,`No agent has passed the second exam (${st.tier2} closed trades) yet.`);
+  placeRows($('proven'),st.proven,s,st,true,`No agent has passed the first exam (${need} closed trades, ahead of capital) and is still ahead.`);
+  placeRows($('untested'),st.untested,s,st,true,`Every living agent has finished its first exam.`);
   const host=$('squads');
   for(const [key,sq] of Object.entries(s.squads)){
     let lane=host.querySelector(`.lane[data-sq="${key}"]`);

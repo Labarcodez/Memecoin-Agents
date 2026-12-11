@@ -1,6 +1,7 @@
 // t8: untested group refill, luck-robust champion, escalating sell tolerance, buys cancelled by a migration
 const ok = (c, m) => { if (!c) { console.log('FAIL', m); process.exitCode = 1; } else console.log('ok  ', m); };
 const realRandom = Math.random;
+CFG.UNTESTED_TARGET = 2; CFG.SQUAD_MAX = 10; // this file tests the refill mechanics at a small size; t9 tests the ladder at the real size
 const live = sq => agents.filter(a => a.alive && a.squad === sq);
 const K = 30 * 1.073e9;
 const tok = { mint: 'M1', sym: 'TEST', venue: 'curve', vSol: 40, vTok: K / 40, rTok: 600e6, rSol: 10, supply: 1e9, progress: 0.3, updatedAt: Date.now(), createdAt: Date.now() - 60e3, firstSeen: Date.now() - 60e3, hist: [[Date.now() - 30e3, 30 / (K / 30), 30]], ath: 0, mcap: 50 };
@@ -24,15 +25,17 @@ ok(agents.length === before, 'no refill while the untested group is already at i
 
 const a = np[0];
 ok(roundTrip(a, 41) && roundTrip(a, 41), 'two round trips closed');
-ok(untested(a) && !graduates.NEW, 'two closed trades: still untested, no graduate recorded');
+ok(untested(a) && !a.exam1, 'two closed trades: still untested, no exam yet');
 const logLen = events.length;
 ok(roundTrip(a, 46), 'third round trip closed (a win)');
 ok(!untested(a) && a.testedAt > 0, `third closed trade moves ${a.name} out of untested`);
-ok(graduates.NEW && graduates.NEW[0] === a.name, 'graduate recorded for the refill message');
+a.eq = equity(a); ladder();
+ok(a.exam1 && fillWhy.NEW && fillWhy.NEW.some(w => w.name === a.name && w.moved), 'first exam passed: the move up is queued for the refill message');
 ok(events.slice(logLen).some(e => /finished testing/.test(e.text || e.msg || JSON.stringify(e))), 'event log says the agent finished testing');
 ok(typeof a.bestPnl === 'number' && Math.abs(a.bestPnl - Math.max(...a.book.map(r => r.pnl))) < 1e-4, `best trade tracked as a running maximum (${a.bestPnl.toFixed(4)})`);
 
 // ---- 2. the refill
+Math.random = realRandom; // a constant 0 would hang the gaussian in mutate()
 // make the other New Pairs agents tested too, leaving no untested agent
 for (const x of np) if (x !== a) x.closed = CFG.MIN_TRADES_TO_JUDGE;
 const n0 = live('NEW').length;
@@ -40,7 +43,7 @@ topUpUntested();
 const fresh = live('NEW').filter(untested);
 ok(fresh.length === CFG.UNTESTED_TARGET && live('NEW').length === n0 + CFG.UNTESTED_TARGET, `untested group refilled to ${CFG.UNTESTED_TARGET} (${n0} -> ${live('NEW').length} agents)`);
 ok(fresh.every(x => x.capital === CFG.START_SOL && x.cash === CFG.START_SOL && x.closed === 0), 'newcomers start clean with the starting capital');
-ok(events.some(e => /filling the untested group after/.test(JSON.stringify(e))), 'spawn line says why: filling the untested group');
+ok(events.some(e => /filling the untested rung after/.test(JSON.stringify(e))), 'spawn line says why: filling the untested rung');
 topUpUntested();
 ok(live('NEW').length === n0 + CFG.UNTESTED_TARGET, 'a second call spawns nothing more');
 // the squad cap stops the refill
@@ -50,6 +53,7 @@ const m0 = live('MIGRATED').length;
 topUpUntested();
 ok(live('MIGRATED').length === m0, `squad cap ${CFG.SQUAD_MAX} respected: no refill when the squad is full`);
 CFG.SQUAD_MAX = 10;
+Math.random = () => 0; // the remaining sections need every order to land
 
 // ---- 3. champion and breeding need to stay ahead without the best trade
 const mkA = (squad, name, pnls, eqExtra = 0) => {

@@ -56,6 +56,8 @@ automatically); Tatum's public gateway allows only 5 calls a minute, too few for
 
 **Squads.** New Pairs trade fresh pump.fun launches on the bonding curve. Final Stretch trade curves that are close to graduating. Migrated trade tokens that just moved to PumpSwap.
 
+**The ladder (11 Dec 2026).** Every squad always holds 15 untested agents (tier 0). After 3 closed trades an agent takes the first exam: ahead of its capital moves it up to tier 1, anything else shuts it down. After 12 closed trades it takes the second exam: ahead of its capital and still ahead without its best trade makes tier 2, anything else shuts it down. Every promotion and every shutdown before the first exam is followed by a newcomer in the same squad, so the bottom rung stays full (up to 60 living agents per squad). An agent that is ahead of its capital is never cut for rank, a drawdown penalty or idleness. Losing 40% of capital ends an agent at once. Position size shrinks as an agent nears that line or gives back its peak, and growing size needs 20 trades and a t-statistic of 2. Newcomers are told the ladder rules and how their squad-mates died.
+
 **Genome.** Each agent has its own entry filters (token age, market-cap window, bonding progress, momentum window and threshold, SOL inflow, distance from the high) and exits (take profit, stop loss, trailing stop, max hold, Final Stretch's sell-before-graduation level), plus position size and max open positions.
 
 **Risk and reward.**

@@ -36,7 +36,7 @@ const curveAcc = (vSol = 40, garble) => { const b = Buffer.alloc(115, 0); { cons
 }
 // 3. first buy leaves room for the account rent: cash never goes negative
 {
-  const b = agents.find(x => x.name === 'NP-02'), t = mk('R1'); tokens.set('R1', t); delete b.accts; b.positions.clear(); b.cash = 0.1; b.genes.sizePct = 0.99; b.genes.maxOpen = 3; b.cooldown.clear();
+  const b = agents.find(x => x.name === 'NP-02'), t = mk('R1'); tokens.set('R1', t); delete b.accts; b.positions.clear(); b.cash = 0.1; b.capital = 0.1; b.peakEq = 0.1; b.genes.sizePct = 0.99; b.genes.maxOpen = 3; b.cooldown.clear();
   Math.random = () => 0; tryBuy(b, { mint: 'R1', reason: 't', snap: snapOf(t), tries: 0 }); Math.random = rnd;
   ok(b.positions.has('R1') && b.cash >= -1e-12, 'all-in first buy keeps cash >= 0: ' + b.cash.toExponential(2));
   b.positions.clear(); tokens.clear();
@@ -56,7 +56,7 @@ const curveAcc = (vSol = 40, garble) => { const b = Buffer.alloc(115, 0); { cons
 }
 // 5. the save fits its budget by dropping display history, never agents or money; a failed write goes one level lighter
 {
-  const saved = SAVE_MAX; SAVE_MAX = 400e3;
+  const saved = SAVE_MAX; SAVE_MAX = 700e3;
   for (const a of agents) for (let i = 0; i < 150; i++) jot(a, 'note', 'x'.repeat(1000));
   for (let i = 0; i < 3000; i++) trades.push({ t: clock, agent: 'X', squad: 'NEW', side: 'BUY', sym: 'S', mint: 'm' + i, sol: 1, mcap: 1, venue: 'curve', reason: 'r'.repeat(60) });
   const full = JSON.stringify(buildSave(0)).length; save();

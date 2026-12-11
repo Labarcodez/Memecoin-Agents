@@ -59,8 +59,9 @@ const CFG = {
   KILL_DRAWDOWN: num('KILL_DRAWDOWN', 0.4),
   REWARD_SOL: num('REWARD_SOL', 2),
   MIN_TRADES_TO_JUDGE: num('MIN_TRADES_TO_JUDGE', 3),
-  UNTESTED_TARGET: num('UNTESTED_TARGET', 2), // every squad keeps at least this many untested agents: one that finishes testing is replaced at once
-  SQUAD_MAX: num('SQUAD_MAX', 10), // living agents per squad, tested and untested together: the refill stops here
+  UNTESTED_TARGET: num('UNTESTED_TARGET', 15), // the ladder's bottom rung: every squad always holds this many untested agents; each one that moves up or is shut down is replaced at once
+  TIER2_TRADES: num('TIER2_TRADES', 12), // second exam: closed trades before a tier-1 agent is judged for tier 2
+  SQUAD_MAX: num('SQUAD_MAX', 60), // living agents per squad on all rungs together: the refill stops here
   IDLE_EVALS: num('IDLE_EVALS', 2),
   MAX_TRACKED: num('MAX_TRACKED', 190),
   RUN_MIN: num('RUN_MIN', 0),
@@ -612,7 +613,10 @@ const bestOf = a => a.bestPnl ?? (a.closed > 0 && a.book && a.book.length >= a.c
 const robustScore = a => { const b = bestOf(a); return b === null ? null : (a.eq - a.capital - b) / CFG.START_SOL - 0.5 * a.maxDD; };
 // Only an agent that is tested, ahead, and still ahead without its best trade earns the champion top-up or is bred from.
 const crownOk = a => !untested(a) && score(a) > 0 && (robustScore(a) ?? -1) > 0;
-const graduates = {}; // squad -> names of agents that just finished testing, for the refill's log line
+// The ladder. Tier 0 = untested. Passing the first exam (CFG.MIN_TRADES_TO_JUDGE closed trades, ahead of capital) makes tier 1. The second
+// (CFG.TIER2_TRADES closed trades, ahead of capital and still ahead without the best trade) makes tier 2. Failing either exam shuts the agent down.
+const tierOf = a => (a.closed < CFG.MIN_TRADES_TO_JUDGE ? 0 : a.exam2 ? 2 : 1);
+const fillWhy = {}; // squad -> [{ name, moved }]: why each empty untested seat is being refilled (a death or a promotion), for the log line
 
 // ---------------------------------------------------------------- journals & self-improvement
 // Every closed trade gets a post-mortem in the agent's journal (process first, outcome second), and the
@@ -847,7 +851,8 @@ function review(a) {
   const sinceSize = own.filter(r => (r.opened ?? r.t) > (L.sizeAt || 0));
   if (own.length >= LEARN.MIN_TRADES && !L.test && sinceSize.length >= 6) {
     const z = recStats(sinceSize), from = a.genes.sizePct; let to = null, why = '';
-    if (z.avg > 0.03 && z.pf > 1.5 && a.maxDD < 0.2) { to = setGene(a, 'sizePct', from * 1.15); why = `the edge is holding (${pc(z.avg, 1)} per trade over ${z.n})`; }
+    const sd = Math.sqrt(mean(sinceSize.map(r => (r.ret - z.avg) ** 2))), t = sd > 0 ? z.avg / (sd / Math.sqrt(z.n)) : 0; // a hot streak is not evidence: growing size needs 20 trades and t >= 2
+    if (sinceSize.length >= 20 && t >= 2 && z.avg > 0.03 && z.pf > 1.5 && a.maxDD < 0.2) { to = setGene(a, 'sizePct', from * 1.15); why = `the edge is holding (${pc(z.avg, 1)} per trade over ${z.n})`; }
     else if (z.avg < -0.03) { to = setGene(a, 'sizePct', from * 0.85); why = `results are negative (${pc(z.avg, 1)} per trade over ${z.n})`; }
     if (to !== null) { L.sizeAt = now(); notes.push(`Risk: position size ${gfmt('sizePct', from)} → ${gfmt('sizePct', to)} because ${why}.`); }
   }
@@ -927,12 +932,17 @@ function recordTrade(a, side, t, sol, amount, reason, pnl, ret, x) {
 // A tick-by-tick order: it lands with a probability set by the agent's speed gene, or keeps waiting. Once it lands it
 // is checked against the quote the agent saw when it decided; past the slippage tolerance the transaction fails.
 // Returns 'done' (filled, failed or dropped) or 'wait'.
+// Survival awareness in the sizing itself: the closer an agent is to the kill line, and the more of its own peak it has given back, the smaller it bets.
+function riskGovernor(a) {
+  const e = equity(a), toKill = Math.max(0, 1 - e / a.capital) / CFG.KILL_DRAWDOWN, fromPeak = a.peakEq > a.capital * 1.05 ? Math.max(0, 1 - e / a.peakEq) / 0.3 : 0;
+  return Math.max(0.35, 1 - Math.max(toKill, fromPeak));
+}
 function tryBuy(a, o) {
   const t = tokens.get(o.mint), c = ensureCost(a), w = a.learn.w;
   if (!priced(t) || a.positions.has(o.mint) || a.positions.size >= a.genes.maxOpen) return 'done';
   const fees = txFees(a, t.venue), rent = CFG.ATA_RENT;
   const acct0 = a.accts && a.accts[t.venue] ? 0 : CFG.ACCT_RENT; // the first buy per program also pays for the account: size must leave room for it
-  let size = Math.min(equity(a) * a.genes.sizePct, a.cash - fees.total - rent - acct0);
+  let size = Math.min(equity(a) * a.genes.sizePct * riskGovernor(a), a.cash - fees.total - rent - acct0);
   if (size < CFG.MIN_ORDER_SOL) return 'done';
   if (!lands(a)) {
     if (++o.tries >= CFG.ORDER_TTL) { c.expired++; w.expired++; return 'done'; }
@@ -1003,9 +1013,9 @@ function closePosition(a, p, t, reason, proceeds, sellFees, x) {
   a.realized += pnl; a.closed++; pnl > 0 ? a.wins++ : a.losses++; a.failClosed = (a.failClosed || 0) + (p.failCost || 0);
   if (prevBest !== null || was === 0) a.bestPnl = Math.max(prevBest ?? -Infinity, pnl);
   if (was + 1 === CFG.MIN_TRADES_TO_JUDGE) { // leaves the untested group; the refill in tick() starts a newcomer in its place
-    a.testedAt = now(); (graduates[a.squad] ||= []).push(a.name);
-    log('info', a.squad, a.name, `finished testing after ${a.closed} trades (realized ${a.realized >= 0 ? '+' : ''}${a.realized.toFixed(3)} SOL): now judged with the tested agents`);
-    jot(a, 'note', `Finished testing: ${a.closed} closed trades, realized ${a.realized >= 0 ? '+' : ''}${a.realized.toFixed(3)} SOL. From here the squad can rank it and cut it.`);
+    a.testedAt = now();
+    log('info', a.squad, a.name, `finished testing after ${a.closed} trades (realized ${a.realized >= 0 ? '+' : ''}${a.realized.toFixed(3)} SOL): the first exam decides`);
+    jot(a, 'note', `Finished testing: ${a.closed} closed trades, realized ${a.realized >= 0 ? '+' : ''}${a.realized.toFixed(3)} SOL. Ahead of my capital means I move up to tier 1; anything else means I am shut down.`);
   }
   a.positions.delete(p.mint); a.tradesWindow++; p.txOut = sellFees;
   recordTrade(a, 'SELL', t || { sym: p.sym, mint: p.mint, mcap: 0, venue: p.entryVenue }, proceeds - (p.rent || 0) + sellFees, p.tokens, reason, pnl, pnl / p.solIn, x || undefined);
@@ -1054,12 +1064,15 @@ function kill(a, cause) {
   if (graveyard.length > 300) graveyard.shift();
   log('kill', a.squad, a.name, `terminated: ${cause} (ROI ${(roi(a) * 100).toFixed(1)}%, ${a.closed} trades)`);
   agents = agents.filter(x => x !== a);
+  if (!a.exam1) (fillWhy[a.squad] ||= []).push({ name: a.name, moved: false }); // an agent that died before passing the first exam leaves an untested seat; later deaths do not
+  (deathLog[a.squad] ||= []).push(`${a.name}: ${cause.replace(/\s*\(.*/, '')}`); if (deathLog[a.squad].length > 12) deathLog[a.squad].shift();
 }
+const deathLog = {}; // squad -> the last causes of death, told to every newcomer
 function spawn(squad, why, fill = false) {
-  const reason = fill ? (why ? `filling the untested group after ${why} finished testing` : `keeping ${CFG.UNTESTED_TARGET} untested agents in the squad`) : `replacing ${why}`;
-  const elite = agents.filter(x => x.alive && x.squad === squad && crownOk(x)).sort((x, y) => score(y) - score(x)); // not bred from one lucky trade
+  const reason = fill ? (why ? `filling the untested rung after ${why} moved up` : `keeping ${CFG.UNTESTED_TARGET} untested agents in the squad`) : (why ? `replacing ${why}` : `keeping ${CFG.UNTESTED_TARGET} untested agents in the squad`);
+  const elite = agents.filter(x => x.alive && x.squad === squad && crownOk(x)).sort((x, y) => tierOf(y) - tierOf(x) || score(y) - score(x)); // not bred from one lucky trade; tier 2 parents first
   let a;
-  if (elite.length && Math.random() < 0.8) {
+  if (elite.length && Math.random() < 0.7) {
     const A = elite[0], B = elite[1] || elite[0];
     a = newAgent(squad, mutate(crossover(A.genes, B.genes), squad), [...new Set([A.name, B.name])], Math.max(A.gen, B.gen) + 1, 'Bred');
     inherit(a, [...new Set([A, B])]);
@@ -1070,15 +1083,37 @@ function spawn(squad, why, fill = false) {
     jot(a, 'note', `Fresh random genome, ${reason}. No inherited lessons.`);
     log('spawn', squad, a.name, `fresh random genome, ${reason}`);
   }
+  jot(a, 'note', `The ladder: I start untested. After ${CFG.MIN_TRADES_TO_JUDGE} closed trades I am shut down unless I am ahead of my capital; then I am tier 1. After ${CFG.TIER2_TRADES} closed trades I am shut down again unless I am still ahead without my best trade; then I am tier 2. Losing ${(CFG.KILL_DRAWDOWN * 100).toFixed(0)}% of capital ends me at once.${deathLog[squad]?.length ? ` Recently shut down in my squad: ${deathLog[squad].slice(-3).join('; ')}.` : ''}`);
   return a;
 }
-// When an agent finishes testing it leaves the untested group; start a newcomer in the same squad so the group stays full.
+// The bottom rung always stays full: each agent that moves up a tier or is shut down is replaced by a newcomer in the same squad.
 function topUpUntested() {
   for (const squad of Object.keys(SQUADS)) {
     const live = agents.filter(a => a.alive && a.squad === squad);
     let fresh = live.filter(untested).length, total = live.length;
-    while (fresh < CFG.UNTESTED_TARGET && total < CFG.SQUAD_MAX) { spawn(squad, graduates[squad]?.shift() || null, true); fresh++; total++; }
-    if (graduates[squad]?.length > 20) graduates[squad].length = 0;
+    while (fresh < CFG.UNTESTED_TARGET && total < CFG.SQUAD_MAX) { const w = fillWhy[squad]?.shift(); spawn(squad, w ? w.name : null, !!(w && w.moved)); fresh++; total++; }
+    if (fillWhy[squad]?.length > 40) fillWhy[squad].length = 0;
+  }
+}
+// The two exams. Runs every tick, so an agent is judged the moment it closes the trade that completes its record.
+function ladder() {
+  for (const a of [...agents]) {
+    if (!a.alive || a.closed < CFG.MIN_TRADES_TO_JUDGE) continue;
+    const pnl = equity(a) - a.capital, real = `${a.realized >= 0 ? '+' : ''}${a.realized.toFixed(3)} SOL realized, ${pnl >= 0 ? '+' : ''}${pnl.toFixed(3)} SOL in total`;
+    if (!a.exam1) {
+      if (a.realized > 0 && pnl > 0) {
+        a.exam1 = now(); (fillWhy[a.squad] ||= []).push({ name: a.name, moved: true });
+        log('info', a.squad, a.name, `passed the first exam after ${a.closed} trades (${real}): moves up to tier 1`);
+        jot(a, 'note', `Passed the first exam after ${a.closed} trades (${real}). Tier 1. The next exam comes at ${CFG.TIER2_TRADES} trades.`);
+      } else kill(a, `failed the ${CFG.MIN_TRADES_TO_JUDGE}-trade exam: not ahead of its capital (${real})`);
+    } else if (!a.exam2 && a.closed >= CFG.TIER2_TRADES) {
+      const rb = robustScore(a);
+      if (a.realized > 0 && pnl > 0 && (rb === null || rb > 0)) {
+        a.exam2 = now();
+        log('reward', a.squad, a.name, `passed the second exam after ${a.closed} trades (${real}): moves up to tier 2`);
+        jot(a, 'note', `Passed the second exam after ${a.closed} trades (${real}), still ahead without my best trade. Tier 2.`);
+      } else kill(a, `failed the ${CFG.TIER2_TRADES}-trade exam: ${a.realized > 0 && pnl > 0 ? 'ahead only because of its best trade' : 'not ahead of its capital'} (${real})`);
+    }
   }
 }
 function evaluate() {
@@ -1102,11 +1137,12 @@ function evaluate() {
       jot(champ, 'note', `Squad champion at evaluation #${evalCount} (ROI ${pc(was, 1)}): +${CFG.REWARD_SOL} SOL capital.`);
     }
     const doomed = [];
-    const worst = ranked[ranked.length - 1];
-    if (worst && worst !== champ && now() - worst.bornAt >= minAge && worst.closed >= CFG.MIN_TRADES_TO_JUDGE && score(worst) < 0)
-      doomed.push([worst, `ranked last in ${SQUADS[squad].label} with a negative score`]);
-    for (const a of ranked) if (a !== champ && !doomed.some(d => d[0] === a) && a.idleEvals >= CFG.IDLE_EVALS) doomed.push([a, `idle for ${a.idleEvals} evaluations`]);
-    for (const [a, cause] of doomed) { kill(a, cause); spawn(squad, a.name); }
+    // Only agents that are behind their capital can be cut by rank or for idleness: a profitable agent is never shut down for a drawdown penalty or a quiet spell.
+    const losing = ranked.filter(a => a.closed >= CFG.MIN_TRADES_TO_JUDGE && a.eq < a.capital && now() - a.bornAt >= minAge);
+    const worst = losing[losing.length - 1];
+    if (worst && worst !== champ) doomed.push([worst, `ranked last in ${SQUADS[squad].label} and behind its capital`]);
+    for (const a of ranked) if (a !== champ && !doomed.some(d => d[0] === a) && a.idleEvals >= CFG.IDLE_EVALS && a.eq <= a.capital) doomed.push([a, `idle for ${a.idleEvals} evaluations and not ahead of its capital`]);
+    for (const [a, cause] of doomed) kill(a, cause);
   }
 }
 function riskCheck() {
@@ -1115,7 +1151,7 @@ function riskCheck() {
     a.eq = equity(a);
     a.peakEq = Math.max(a.peakEq, a.eq);
     a.maxDD = Math.max(a.maxDD, 1 - a.eq / a.peakEq);
-    if (a.eq <= a.capital * (1 - CFG.KILL_DRAWDOWN)) { kill(a, `lost ${(CFG.KILL_DRAWDOWN * 100).toFixed(0)}% of capital`); spawn(a.squad, a.name); }
+    if (a.eq <= a.capital * (1 - CFG.KILL_DRAWDOWN)) kill(a, `lost ${(CFG.KILL_DRAWDOWN * 100).toFixed(0)}% of capital`);
   }
 }
 
@@ -1165,7 +1201,7 @@ function summary(a, withHist = true, journalN = 25, withBook = false) {
     closed: a.closed, wins: a.wins, losses: a.losses, realized: r4(a.realized), fees: r4(a.fees), crowns: a.crowns, idleEvals: a.idleEvals, tradesWindow: a.tradesWindow,
     bornAt: a.bornAt, diedAt: a.diedAt, cause: a.cause,
     // best single closed trade (SOL), only when the book (last 60 trades) covers every closed trade: realized minus this = P&L without its luckiest trade
-    bestTrade: a.closed >= 2 && bestOf(a) !== null ? r4(bestOf(a)) : null, robust: robustScore(a) === null ? null : r4(robustScore(a)), crownOk: crownOk(a), untested: untested(a), testedAt: a.testedAt || null,
+    bestTrade: a.closed >= 2 && bestOf(a) !== null ? r4(bestOf(a)) : null, robust: robustScore(a) === null ? null : r4(robustScore(a)), crownOk: crownOk(a), untested: untested(a), tier: tierOf(a), testedAt: a.testedAt || null,
     positions: [...a.positions.values()].map(p => { const t = tokens.get(p.mint); return { sym: p.sym, mint: p.mint, solIn: r4(p.solIn), value: r4(p.lastValue ?? p.solIn), ret: r4(p.ret || 0), heldS: Math.round((now() - p.openedAt) / 1000), mcap: t ? Math.round(t.mcap) : 0, venue: t?.venue, progress: t ? r4(t.progress) : 0, migrating: !!t?.migrating, mayhem: !!t?.mayhem }; }),
     lessons: a.lessons,
     cost: Object.fromEntries(Object.entries(ensureCost(a)).map(([k, v]) => [k, r4(v * 1e4) / 1e4])), txNow: Object.fromEntries(Object.entries(txFees(a, 'curve')).map(([k, v]) => [k, r4(v * 1e4) / 1e4])),
@@ -1207,7 +1243,7 @@ function snapshot(full = false) {
   const curves = [...tokens.values()].filter(t => t.venue === 'curve');
   return {
     startedAt, now: now(), evalCount, lastEvalAt, nextEvalAt: lastEvalAt + CFG.EVAL_MIN * 60e3, solUsd,
-    cfg: { START_SOL: CFG.START_SOL, AGENTS_PER_SQUAD: CFG.AGENTS_PER_SQUAD, TICK_MS: CFG.TICK_MS, EVAL_MIN: CFG.EVAL_MIN, KILL_DRAWDOWN: CFG.KILL_DRAWDOWN, REWARD_SOL: CFG.REWARD_SOL, MIN_TRADES_TO_JUDGE: CFG.MIN_TRADES_TO_JUDGE, UNTESTED_TARGET: CFG.UNTESTED_TARGET, SQUAD_MAX: CFG.SQUAD_MAX, IDLE_EVALS: CFG.IDLE_EVALS, CURVE_FEE: CFG.CURVE_FEE, AMM_FEE: CFG.AMM_FEE, AMM_TIERS, ACCT_RENT: CFG.ACCT_RENT, RPC_BUDGET_HOUR: CFG.RPC_BUDGET_HOUR, BASE_FEE_LAMPORTS: CFG.BASE_FEE_LAMPORTS, CU_CURVE: CFG.CU_CURVE, CU_AMM: CFG.CU_AMM, JITO: CFG.JITO, PLATFORM_FEE: CFG.PLATFORM_FEE, ATA_RENT: CFG.ATA_RENT, LAND_MIN, LAND_MAX, LEARN },
+    cfg: { START_SOL: CFG.START_SOL, AGENTS_PER_SQUAD: CFG.AGENTS_PER_SQUAD, TICK_MS: CFG.TICK_MS, EVAL_MIN: CFG.EVAL_MIN, KILL_DRAWDOWN: CFG.KILL_DRAWDOWN, REWARD_SOL: CFG.REWARD_SOL, MIN_TRADES_TO_JUDGE: CFG.MIN_TRADES_TO_JUDGE, UNTESTED_TARGET: CFG.UNTESTED_TARGET, SQUAD_MAX: CFG.SQUAD_MAX, IDLE_EVALS: CFG.IDLE_EVALS, CURVE_FEE: CFG.CURVE_FEE, AMM_FEE: CFG.AMM_FEE, AMM_TIERS, ACCT_RENT: CFG.ACCT_RENT, RPC_BUDGET_HOUR: CFG.RPC_BUDGET_HOUR, BASE_FEE_LAMPORTS: CFG.BASE_FEE_LAMPORTS, CU_CURVE: CFG.CU_CURVE, CU_AMM: CFG.CU_AMM, JITO: CFG.JITO, PLATFORM_FEE: CFG.PLATFORM_FEE, ATA_RENT: CFG.ATA_RENT, LAND_MIN, LAND_MAX, LEARN , TIER2_TRADES: CFG.TIER2_TRADES},
     market: { tracked: tokens.size, mayhemTracked: [...tokens.values()].filter(t => t.mayhem && !t.dead).length, curves: curves.length, finalStretch: curves.filter(t => t.progress >= 0.5).length, migrated: tokens.size - curves.length, ...stats, rpcMs: Math.round(stats.rpcMs), rpcEndpoints: RPCS.map(e => ({ host: e.host, chunk: e.chunk, resting: e.until > now() })) },
     fees: { ...feeMkt, cost: costTotals(), rpcUsage: rpcUsage() },
     totals: { equity: r4(eq), capital: r4(capital), livePnl: r4(eq - capital), deadPnl: r4(graveyardPnl()), pnl: r4(eq - capital + graveyardPnl()), born: seq.id, dead: deadAgg.count, trades: trades.length },
@@ -1312,6 +1348,7 @@ async function tick() {
   riskCheck();
   learnTick();
   decide();
+  ladder();
   topUpUntested();
   if (now() - lastEvalAt >= CFG.EVAL_MIN * 60e3) evaluate();
   if (stats.ticks % 5 === 0) prune();

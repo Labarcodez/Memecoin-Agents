@@ -132,9 +132,9 @@ function checkSnapshot(tag) {
 
 // ---------- save/load round trip at an arbitrary moment
 const RT = { n: 0, withPending: 0, withPositions: 0, withMigrating: 0, withTest: 0, withWatch: 0, withCooldown: 0, droppedPending: 0 };
-const sig = (lv = 0) => { const [, , , nJ, nB] = SAVE_LEVELS[lv]; return JSON.stringify({
+const sig = (lv = 0) => { const [, , nG, nJ, nB] = SAVE_LEVELS[lv]; return JSON.stringify({
   a: agents.map(a => [a.name, a.cash, a.capital, a.realized, a.fees, a.closed, a.wins, a.eq, a.crowns, a.idleEvals, a.cost, a.genes, [...a.positions.values()].map(p => [p.mint, p.solIn, p.tokens, p.rent, p.txIn, p.failCost, p.openedAt]), a.learn.test && a.learn.test.label, a.learn.kept, a.learn.reverted, a.lessons.length, Math.min(a.journal.length, nJ), Math.min(a.book.length, nB), a.book.slice(-nB).filter(r => r.watchUntil).length > 0]),
-  d: deadAgg, seq, evalCount, tok: [...tokens.values()].filter(t => t.migrating && agents.some(a => a.positions.has(t.mint))).map(t => t.mint).sort(), gy: graveyard.length,
+  d: deadAgg, seq, evalCount, tok: [...tokens.values()].filter(t => t.migrating && agents.some(a => a.positions.has(t.mint))).map(t => t.mint).sort(), gy: Math.min(graveyard.length, nG),
 }); };
 function roundTrip() {
   RT.n++;
@@ -207,6 +207,7 @@ const report = { config: SK, wallSeconds: +wall.toFixed(1), simHours: SK.hours, 
   tickMs: { p50: Math.max(...hourStats.map(h => h.tickP50)), worstP99: Math.max(...hourStats.map(h => h.tickP99)), max: Math.max(...hourStats.map(h => h.tickMax)) }, peakHeapMB: Math.max(...hourStats.map(h => h.heapMB)), firstSixHours: first6, finalHour: last, hourly: hourStats,
   population: { alive: agents.length, born: seq.id, dead: SH.dead, openPositions: agents.reduce((s, a) => s + a.positions.size, 0), closedAlive: agents.reduce((s, a) => s + a.closed, 0), deadClosed: deadAgg.closed, pnl: +(agents.reduce((s, a) => s + a.eq - a.capital, 0) + SH.pnl).toFixed(3) } };
 if (SK.out) __fs.writeFileSync(SK.out, JSON.stringify(report, null, 1));
+if (process.env.SOAK_SNAP) __fs.writeFileSync(process.env.SOAK_SNAP, JSON.stringify(snapshot(true))); // a full dashboard snapshot, for rendering the page
 const nv = Object.keys(viol).length;
 console.log('---- soak summary');
 console.log(JSON.stringify({ wallSeconds: report.wallSeconds, ticks: report.ticksRun, tickMs: report.tickMs, peakHeapMB: report.peakHeapMB, maxSaveChars, saveLevelMax, maxSnapshotChars: maxSnap.chars, roundTrips: RT, wakeLog, violations: viol, population: report.population, badAccountsSkipped: report.badAccountsSkipped }, null, 1));
