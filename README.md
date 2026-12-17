@@ -156,3 +156,23 @@ Recording the live market lets the real engine code (entries, fills, fees, self-
 - **Check fidelity:** `node fidelity.mjs rec/run.ndjson.gz` (mirror exactness, determinism, spread from landing randomness).
 - **Research:** `node research.mjs --rec rec/run.ndjson.gz --stage all` (train on the first two thirds, test on the last third, with a trial ledger). `lab.mjs` is the worker pool it uses.
 - **Tests:** `sh tests/run-all.sh` runs t1 to t5.
+
+## Where the bots' data is kept (and how to back it up)
+
+Three layers, so one failure never costs the whole run.
+
+| Layer | What it holds | Survives |
+|---|---|---|
+| State (`arena-state.json`, or the browser's localStorage + an IndexedDB copy) | agents, open positions, the newest 3,000 trades, 300 dead agents, journals | restarts; in Node also a damaged file (3 rotating backups `.bak1`-`.bak3`, 30+ min apart); in the browser also a wiped localStorage |
+| **History archive** (`arena-archive.ndjson`, or IndexedDB `archive`) | **every** closed trade, dead agent and event, one JSON object per line, never trimmed | restarts, Reset, trimming of the state file. Node rotates at 64 MB (5 files kept) |
+| Backup file | a restorable copy of the state you keep outside the program | anything |
+
+Node: `GET http://127.0.0.1:8787/export` downloads the state; `GET /archive.ndjson` downloads the history. Deleting `arena-state.json` is still how you start over (a backup does not bring it back).
+
+Browser page: **Data & backup** in the top bar. *Back up now* downloads the state; *Download full history* downloads the archive; *Restore from a backup...* replaces the arena with a file; *Auto-save to a file...* (Chrome/Edge) keeps a file on disk current every minute. The page also asks the browser to mark its storage persistent. A browser can still lose site data (clearing cookies, low disk), so keep a file backup. *Reset arena* wipes the agents but keeps the history.
+
+Row kinds in the archive: `trade` (BUY/SELL/FAIL with reason, pnl, ret, slip), `dead` (agent summary with genes and journal tail), `event`, `liveTrade`, `liveDead`.
+
+## Diagnosis scripts (`research/diagnosis/`)
+
+Read-only analyses on recorded market data (`record.mjs` output, not included in the repo): `recon.mjs` rebuilds token price paths; `base.mjs` random-entry baseline; `decomp.mjs` fees vs gross edge vs exits per squad; `stats2.mjs` stop-loss gap and how many trades it takes to see an edge; `gap.mjs` stop overshoot vs how often price is observed; `sizetest.mjs` account-size sensitivity; `cadence.mjs` recorded price update rate. Paths point at a local `work/backtest` checkout; edit the imports to your own.

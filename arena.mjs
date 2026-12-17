@@ -43,9 +43,36 @@ const IN_BROWSER = false;
 const DEFAULT_RPC = 'https://api.mainnet-beta.solana.com,https://solana-rpc.publicnode.com';
 const DEFAULT_STATE_FILE = () => path.join(DIR, 'arena-state.json');
 const fromB64 = s => Buffer.from(s, 'base64');
+const archivePath = () => (CFG.STATE_FILE ? path.join(path.dirname(CFG.STATE_FILE), 'arena-archive.ndjson') : '');
 const store = {
-  load: () => (fs.existsSync(CFG.STATE_FILE) ? fs.readFileSync(CFG.STATE_FILE, 'utf8') : null),
-  save: json => { fs.writeFileSync(CFG.STATE_FILE + '.tmp', json); fs.renameSync(CFG.STATE_FILE + '.tmp', CFG.STATE_FILE); },
+  // The state file, or when it is there but damaged, the newest readable rotating backup (.bak1 is at most ~30 min older). A missing file is a deliberate fresh start.
+  load: () => {
+    if (!fs.existsSync(CFG.STATE_FILE)) return null; // deleting the state file is how a person starts over: a backup must not bring it back
+    for (const f of [CFG.STATE_FILE, CFG.STATE_FILE + '.bak1', CFG.STATE_FILE + '.bak2', CFG.STATE_FILE + '.bak3']) {
+      try { if (!fs.existsSync(f)) continue; const raw = fs.readFileSync(f, 'utf8'); const d = JSON.parse(raw); if (d && Array.isArray(d.agents)) { if (f !== CFG.STATE_FILE) console.error('state file unreadable; restored from ' + path.basename(f)); return raw; } } catch {}
+    }
+    return null;
+  },
+  save: json => {
+    const f = CFG.STATE_FILE;
+    try { // keep up to three older copies, spaced at least 30 minutes apart
+      const b1 = f + '.bak1';
+      if (fs.existsSync(f) && (!fs.existsSync(b1) || Date.now() - fs.statSync(b1).mtimeMs > 30 * 60e3)) {
+        if (fs.existsSync(f + '.bak2')) fs.copyFileSync(f + '.bak2', f + '.bak3');
+        if (fs.existsSync(b1)) fs.copyFileSync(b1, f + '.bak2');
+        fs.copyFileSync(f, b1);
+      }
+    } catch {}
+    fs.writeFileSync(f + '.tmp', json); fs.renameSync(f + '.tmp', f);
+  },
+  // Append-only history: every closed trade, dead agent and event, one JSON object per line. Nothing in the engine trims it; it rotates at 64 MB (5 files kept).
+  archive: rows => {
+    const f = archivePath(); if (!f) return;
+    try {
+      if (fs.existsSync(f) && fs.statSync(f).size > 64e6) { for (let i = 4; i >= 1; i--) if (fs.existsSync(f + '.' + i)) fs.renameSync(f + '.' + i, f + '.' + (i + 1)); fs.renameSync(f, f + '.1'); }
+      fs.appendFileSync(f, rows.join('\n') + '\n');
+    } catch (e) { stats.lastError = 'archive: ' + e.message; }
+  },
   final: snap => { try { fs.writeFileSync(path.join(DIR, 'arena-snapshot.json'), JSON.stringify(snap)); } catch {} },
   exit: () => setTimeout(() => process.exit(0), 300),
 };
@@ -982,7 +1009,7 @@ function exitReason(a, p) {
   return null;
 }
 function recordTrade(a, side, t, sol, amount, reason, pnl, ret, x) {
-  if (a.live) { liveNote(side); L.trades.push({ t: now(), agent: a.name, squad: a.squad, side, sym: t?.sym || '?', mint: t?.mint || '', sol: r4(sol), mcap: t ? Math.round(t.mcap * 10) / 10 : 0, venue: t?.venue || '', reason, pnl: pnl === undefined ? undefined : r4(pnl), ret: ret === undefined ? undefined : r4(ret), ...x }); if (L.trades.length > 1000) L.trades.shift(); return; } // live trades have their own tape
+  if (a.live) { liveNote(side); if (side === 'BUY' || side === 'SELL') liveOutbox(a, side, t, sol, amount, reason); L.trades.push({ t: now(), agent: a.name, squad: a.squad, side, sym: t?.sym || '?', mint: t?.mint || '', sol: r4(sol), mcap: t ? Math.round(t.mcap * 10) / 10 : 0, venue: t?.venue || '', reason, pnl: pnl === undefined ? undefined : r4(pnl), ret: ret === undefined ? undefined : r4(ret), ...x }); if (L.trades.length > 1000) L.trades.shift(); return; } // live trades have their own tape
   trades.push({ t: now(), agent: a.name, squad: a.squad, side, sym: t?.sym || '?', mint: t?.mint || '', sol: r4(sol), mcap: t ? Math.round(t.mcap * 10) / 10 : 0, venue: t?.venue || '', reason, pnl: pnl === undefined ? undefined : r4(pnl), ret: ret === undefined ? undefined : r4(ret), ...x });
   if (trades.length > 5000) trades.shift();
 }
@@ -1242,9 +1269,16 @@ function riskCheck() {
 //    sending one needs a signer, and a signer needs a key, which this program never asks for, stores or logs.
 let liveAgents = [];
 const allAgents = () => (liveAgents.length ? agents.concat(liveAgents) : agents);
-const liveBlank = () => ({ mode: 'off', wallet: '', manual: CFG.LIVE_SHADOW_SOL, startBank: null, flows: 0, ref: null, pool: 0, real: null, realAt: 0, realErr: '', halt: null, peakAdj: null, dayAt: now(), dayAdj0: null, fails: [], deployAt: 0, seq: 0, deadPnl: 0, retired: {}, graveyard: [], trades: [], hist: [] });
+const liveBlank = () => ({ mode: 'off', wallet: '', manual: CFG.LIVE_SHADOW_SOL, startBank: null, flows: 0, ref: null, pool: 0, real: null, realAt: 0, realErr: '', halt: null, peakAdj: null, dayAt: now(), dayAdj0: null, fails: [], deployAt: 0, seq: 0, deadPnl: 0, retired: {}, graveyard: [], trades: [], hist: [], oseq: 0, outbox: [] });
 let L = liveBlank();
 const liveLog = (type, agent, text) => log(type, 'LIVE', agent, '[live] ' + text);
+// Order intents for the separate, optional real-order executor (live/signer.mjs). The engine only WRITES this list; it never holds a key and never sends anything. The executor polls GET /live/orders.
+function liveOutbox(a, side, t, sol, amount, reason) {
+  if (L.mode !== 'shadow' || !t || !t.mint || (side !== 'BUY' && side !== 'SELL')) return;
+  L.oseq = (L.oseq || 0) + 1;
+  L.outbox.push({ seq: L.oseq, at: now(), side, mint: t.mint, sym: t.sym || '?', venue: t.venue === 'amm' ? 'amm' : 'curve', solIn: side === 'BUY' ? r4(sol) : undefined, tokens: amount > 0 ? amount : undefined, expectPx: amount > 0 && sol > 0 ? sol / amount : undefined, slipTol: a.genes?.slip ?? 0.15, agent: a.name, twin: a.twin, reason: String(reason || '').slice(0, 60) });
+  if (L.outbox.length > 300) L.outbox.splice(0, L.outbox.length - 300);
+}
 const WALLET_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/; // a Solana PUBLIC address; anything else (a secret key, a seed phrase, a JSON key file) is refused unread
 const liveBank = () => L.pool + liveAgents.reduce((s, a) => s + (a.alive ? equity(a) : 0), 0);
 const livePnl = () => (L.startBank == null ? 0 : liveBank() - L.startBank - L.flows);
@@ -1400,7 +1434,7 @@ function liveConfig(m = {}) {
   if (m.op === 'resume' && L.halt) { L.halt = null; L.fails = []; L.peakAdj = liveBank() - L.flows; L.dayAt = now(); L.dayAdj0 = L.peakAdj; liveLog('info', null, 'halt cleared by you; the drawdown peak restarts from here'); }
   if (m.op === 'reset') {
     for (const a of [...liveAgents]) liveRetire(a, 'live ledger reset by you');
-    const keep = { mode: L.mode, wallet: L.wallet, manual: L.manual }; L = { ...liveBlank(), ...keep }; liveLog('info', null, 'live ledger reset');
+    const keep = { mode: L.mode, wallet: L.wallet, manual: L.manual, oseq: L.oseq || 0 }; L = { ...liveBlank(), ...keep }; liveLog('info', null, 'live ledger reset');
   }
   return { ok: true };
 }
@@ -1419,7 +1453,7 @@ function liveLoadRaw(d) {
   L = { ...L, mode: d.mode === 'shadow' ? 'shadow' : 'off', wallet: WALLET_RE.test(d.wallet || '') ? d.wallet : '', manual: n0(d.manual, CFG.LIVE_SHADOW_SOL), startBank: Number.isFinite(d.startBank) ? d.startBank : null,
     flows: n0(d.flows, 0), ref: Number.isFinite(d.ref) ? d.ref : null, pool: n0(d.pool, 0), real: Number.isFinite(d.real) ? d.real : null, halt: d.halt && typeof d.halt === 'object' ? d.halt : null,
     peakAdj: Number.isFinite(d.peakAdj) ? d.peakAdj : null, dayAt: n0(d.dayAt, now()), dayAdj0: Number.isFinite(d.dayAdj0) ? d.dayAdj0 : null, fails: Array.isArray(d.fails) ? d.fails.slice(-20) : [],
-    seq: n0(d.seq, 0), deadPnl: n0(d.deadPnl, 0), retired: d.retired && typeof d.retired === 'object' ? d.retired : {}, graveyard: Array.isArray(d.graveyard) ? d.graveyard : [], trades: Array.isArray(d.trades) ? d.trades : [], hist: Array.isArray(d.hist) ? d.hist : [] };
+    seq: n0(d.seq, 0), oseq: n0(d.oseq, 0), outbox: Array.isArray(d.outbox) ? d.outbox.filter(o => o && Number.isFinite(o.seq) && typeof o.mint === 'string').slice(-300) : [], deadPnl: n0(d.deadPnl, 0), retired: d.retired && typeof d.retired === 'object' ? d.retired : {}, graveyard: Array.isArray(d.graveyard) ? d.graveyard : [], trades: Array.isArray(d.trades) ? d.trades : [], hist: Array.isArray(d.hist) ? d.hist : [] };
   liveAgents = (Array.isArray(d.agents) ? d.agents : []).map(a => ({ ...a, live: true, tier: 3, positions: new Map((a.positions || []).map(p => [p.mint, p])), cooldown: new Map(a.cooldown || []), pending: [] }));
   for (const a of liveAgents) {
     for (const k of ['cash', 'capital', 'eq', 'peakEq']) if (!Number.isFinite(a[k])) a[k] = k === 'cash' ? 0 : a.capital > 0 ? a.capital : 0.02;
@@ -1564,11 +1598,28 @@ function buildSave(level) {
     tokens: [...tokens.values()].filter(t => watched.has(t.mint) || allAgents().some(a => a.positions.has(t.mint))).map(t => ({ ...t, hist: t.hist.slice(-50), _f: undefined })),
   };
 }
+// ---- permanent history (see store.archive). The engine keeps only the newest rows in its state file; this records everything as it happens.
+const archQ = [], archCur = { t: null, g: null, e: null, lt: null, lg: null }; let archSkipFirst = false;
+function archNew(list, key, kind) {
+  if (!Array.isArray(list) || !list.length) return;
+  const i = archCur[key] ? list.lastIndexOf(archCur[key]) : -1, fresh = list.slice(i + 1); archCur[key] = list[list.length - 1];
+  for (const o of fresh) { try { archQ.push(JSON.stringify({ k: kind, ...o })); } catch {} }
+}
+function flushArchive() {
+  try {
+    if (archSkipFirst) { archSkipFirst = false; archCur.t = trades[trades.length - 1] || null; archCur.g = graveyard[graveyard.length - 1] || null; archCur.e = events[events.length - 1] || null; archCur.lt = L.trades?.[L.trades.length - 1] || null; archCur.lg = L.graveyard?.[L.graveyard.length - 1] || null; return; } // what a reload brings back was archived by the run that made it
+    archNew(trades, 't', 'trade'); archNew(graveyard, 'g', 'dead'); archNew(events, 'e', 'event'); archNew(L.trades, 'lt', 'liveTrade'); archNew(L.graveyard, 'lg', 'liveDead');
+    if (archQ.length > 50000) archQ.splice(0, archQ.length - 50000); // a sink that never answers must not grow memory
+    if (!archQ.length || !store.archive) return;
+    const rows = archQ.splice(0); stats.archived = (stats.archived || 0) + rows.length;
+    try { store.archive(rows); } catch { archQ.unshift(...rows.slice(-5000)); }
+  } catch (e) { stats.lastError = 'archive: ' + e.message; }
+}
 function save() {
   try {
     let json = '';
     for (let lv = saveLevel; lv < SAVE_LEVELS.length; lv++) { json = JSON.stringify(buildSave(lv)); if (json.length <= SAVE_MAX || lv === SAVE_LEVELS.length - 1) { stats.saveLevel = lv; break; } }
-    stats.saveChars = json.length; store.save(json);
+    stats.saveChars = json.length; store.save(json); flushArchive();
   } catch (e) { stats.lastError = 'save: ' + e.message; }
 }
 // The page reports that its storage refused the write: save again, lighter, and keep to that level.
@@ -1584,7 +1635,7 @@ function load() {
   if (!raw) return false;
   try {
     const d = JSON.parse(raw);
-    ({ startedAt, seq, evalCount, graveyard, trades, events, totalHist } = d);
+    ({ startedAt, seq, evalCount, graveyard, trades, events, totalHist } = d); archSkipFirst = true;
     squadHist = Array.isArray(d.squadHist) ? d.squadHist : [];
     if (d.deadAgg) deadAgg = d.deadAgg; else { deadAgg = emptyAgg(); for (const g of graveyard) addDead(deadAgg, g); }
     lastEvalAt = d.savedAt ? d.lastEvalAt : Math.max(d.lastEvalAt || 0, now() - CFG.EVAL_MIN * 60e3); // saves with a timestamp: the time the page was closed does not count toward the next evaluation (see pauseFor)
@@ -1686,6 +1737,21 @@ const server = http.createServer((req, res) => {
     let body = ''; req.on('data', c => { body += c; if (body.length > 2000) req.destroy(); });
     req.on('end', () => { let r; try { r = liveConfig(JSON.parse(body || '{}')); } catch { r = { ok: false, error: 'bad request' }; } res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(r)); });
     return;
+  }
+  if (req.method === 'GET' && req.url.startsWith('/live/orders')) { // read by the optional executor on this computer; the Host/Origin guard above keeps other sites out
+    const after = Number((req.url.match(/[?&]after=(\d+)/) || [])[1] || 0);
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    return res.end(JSON.stringify({ ok: true, seq: L.oseq || 0, mode: L.mode, halted: !!L.halt, orders: L.outbox.filter(o => o.seq > after).slice(-100) }));
+  }
+  if (req.method === 'GET' && req.url.startsWith('/export')) { // full state as a restorable backup
+    res.writeHead(200, { 'content-type': 'application/json', 'content-disposition': 'attachment; filename="jarvis-arena-state.json"', 'cache-control': 'no-store' });
+    return res.end(JSON.stringify(buildSave(0)));
+  }
+  if (req.method === 'GET' && req.url.startsWith('/archive.ndjson')) { // every trade, dead agent and event since the archive began
+    flushArchive(); const f = archivePath();
+    res.writeHead(200, { 'content-type': 'application/x-ndjson', 'content-disposition': 'attachment; filename="jarvis-arena-archive.ndjson"', 'cache-control': 'no-store' });
+    if (!f || !fs.existsSync(f)) return res.end('');
+    return fs.createReadStream(f).pipe(res);
   }
   if (req.url.startsWith('/state')) {
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
