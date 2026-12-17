@@ -121,6 +121,7 @@ const CFG = {
   ATA_RENT: num('ATA_RENT', 0.00076735), // Token-2022 account rent (170 B at 2,575 lamports/byte since 9 Dec 2026): paid on the buy, refunded when the sell closes it
   ACCT_RENT: num('ACCT_RENT', 0.000682375), // pump.fun's per-wallet volume-tracker account: once per agent per program (curve, PumpSwap)
   FEED: num('FEED', 1), // 1 = WebSocket discovery feed for new launches and migrations (GeckoTerminal stays on as a backup)
+  FEATURE_PROBES_HOUR: num('FEATURE_PROBES_HOUR', 240), // research: tokens per hour probed for holder concentration and creator history (2 RPC calls each); 0 = off
   RPC_BUDGET_HOUR: num('RPC_BUDGET_HOUR', 0), // cap on calls per hour to your own RPC (first in the list); the rest go to the free one. 0 = no cap
   ORDER_TTL: num('ORDER_TTL', 4), // ticks a buy keeps trying to land before it is dropped
   FEE_POLL_MS: num('FEE_POLL_MS', 30000),
@@ -1011,6 +1012,7 @@ function exitReason(a, p) {
 function recordTrade(a, side, t, sol, amount, reason, pnl, ret, x) {
   if (a.live) { liveNote(side); if (side === 'BUY' || side === 'SELL') liveOutbox(a, side, t, sol, amount, reason); L.trades.push({ t: now(), agent: a.name, squad: a.squad, side, sym: t?.sym || '?', mint: t?.mint || '', sol: r4(sol), mcap: t ? Math.round(t.mcap * 10) / 10 : 0, venue: t?.venue || '', reason, pnl: pnl === undefined ? undefined : r4(pnl), ret: ret === undefined ? undefined : r4(ret), ...x }); if (L.trades.length > 1000) L.trades.shift(); return; } // live trades have their own tape
   trades.push({ t: now(), agent: a.name, squad: a.squad, side, sym: t?.sym || '?', mint: t?.mint || '', sol: r4(sol), mcap: t ? Math.round(t.mcap * 10) / 10 : 0, venue: t?.venue || '', reason, pnl: pnl === undefined ? undefined : r4(pnl), ret: ret === undefined ? undefined : r4(ret), ...x });
+  if (side === 'BUY' && t && t.fxAt) trades[trades.length - 1].fx = fxOf(t); // what was known about the token's holders and creator when it was bought
   if (trades.length > 5000) trades.shift();
 }
 // A tick-by-tick order: it lands with a probability set by the agent's speed gene, or keeps waiting. Once it lands it
@@ -1484,7 +1486,7 @@ function liveSnapshot() {
 function prune() {
   const held = new Set();
   for (const a of allAgents()) { for (const m of a.positions.keys()) held.add(m); for (const o of a.pending) held.add(o.mint); for (const r of a.book || []) if (r.watchUntil) held.add(r.mint); }
-  const drop = (t, why) => { tokens.delete(t.mint); dropped.set(t.mint, { at: now(), ath: t.ath, venue: t.venue }); dropStats[why] = (dropStats[why] || 0) + 1; };
+  const drop = (t, why) => { archTok(t, why); tokens.delete(t.mint); dropped.set(t.mint, { at: now(), ath: t.ath, venue: t.venue }); dropStats[why] = (dropStats[why] || 0) + 1; };
   for (const t of [...tokens.values()]) {
     if (held.has(t.mint)) continue;
     const age = now() - t.createdAt, quiet = now() - t.lastChange;
@@ -1598,6 +1600,65 @@ function buildSave(level) {
     tokens: [...tokens.values()].filter(t => watched.has(t.mint) || allAgents().some(a => a.positions.has(t.mint))).map(t => ({ ...t, hist: t.hist.slice(-50), _f: undefined })),
   };
 }
+// ---- research features per token (for finding an edge): who holds it, who launched it, how the price moved, and how it ended.
+// Probed within a budget (FEATURE_PROBES_HOUR tokens an hour, 2 RPC calls each) for tokens that look tradable (market cap >= 40 SOL) plus a 1-in-8 sample of the rest, so
+// the base rate can be measured too. Never used to decide a trade: it is recorded (token fields, BUY rows, and one 'tok' outcome row per dropped token in the archive).
+const probeLog = []; let probing = false;
+const FX_KEYS = ['hTop1', 'hTop5', 'hTop10', 'hN', 'cSigs', 'cOldS', 'cSigs1h', 'cErr', 'fxOk', 'fxAt', 'fxAge'];
+async function probeCall(method, params) { // the user's own RPC first; free endpoints often block or rate-limit these two methods, so fall through to the others
+  const first = pickRpc(); let last;
+  for (const ep of [first, ...RPCS.filter(e => e !== first)].slice(0, 3)) { try { return await rpc(ep, method, params); } catch (e) { last = e; } }
+  throw last;
+}
+const fxOf = t => (t && t.fxAt ? Object.fromEntries(FX_KEYS.map(k => [k, t[k]])) : null);
+const CHECKPOINTS = [30, 60, 120, 300, 600]; // seconds after launch
+function checkpoints() { // market cap at fixed ages, only when we were watching at that moment (a token first seen late gets null, not a made-up value)
+  const n = now();
+  for (const t of tokens.values()) {
+    if (t.mcap0 === undefined && t.mcap > 0) t.mcap0 = Math.round(t.mcap * 10) / 10;
+    const age = (n - (t.createdAt || t.firstSeen)) / 1000, cp = t.cp || (t.cp = {});
+    for (const sec of CHECKPOINTS) if (!(sec in cp) && age >= sec) cp[sec] = t.mcap > 0 && age - sec < 8 ? Math.round(t.mcap * 10) / 10 : null;
+  }
+}
+async function probeFeatures() {
+  if (probing || !(CFG.FEATURE_PROBES_HOUR > 0)) return;
+  const n = now(); while (probeLog.length && probeLog[0] < n - 3600e3) probeLog.shift();
+  if (probeLog.length >= CFG.FEATURE_PROBES_HOUR) return;
+  let best = null;
+  for (const t of tokens.values()) {
+    if (t.fxTry || t.mayhem || t.venue !== 'curve' || !t.creator || !(t.mcap > 0)) continue;
+    const age = (n - t.firstSeen) / 1000; if (age < 30 || age > 900) continue;
+    const sampled = [...t.mint].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % 8 === 0;
+    if (t.mcap < 40 && !sampled) continue;
+    if (!best || t.mcap > best.mcap) best = t;
+  }
+  if (!best) return;
+  const t = best; t.fxTry = true; probing = true; probeLog.push(n); stats.probes = (stats.probes || 0) + 1;
+  try {
+    const [lg, sg] = await Promise.allSettled([probeCall('getTokenLargestAccounts', [t.mint]), probeCall('getSignaturesForAddress', [t.creator, { limit: 100 }])]);
+    let ok = '';
+    if (lg.status === 'fulfilled') { // holder concentration
+      const supply = t.supply || 1e9, accs = (lg.value?.value || []).map(x => Number(x.uiAmountString ?? x.uiAmount ?? 0)).filter(Number.isFinite).sort((a, b) => b - a);
+      const ci = accs.findIndex(v => t.rTok > 0 && Math.abs(v - t.rTok) / t.rTok < 0.03); if (ci >= 0) accs.splice(ci, 1); // the bonding curve's own account is not a holder
+      const share = k => Math.round(accs.slice(0, k).reduce((a, v) => a + v, 0) / supply * 1e4) / 1e4;
+      t.hTop1 = share(1); t.hTop5 = share(5); t.hTop10 = share(10); t.hN = accs.length; ok += 'h';
+    }
+    if (sg.status === 'fulfilled' && Array.isArray(sg.value)) { // creator wallet activity
+      const sigs = sg.value, times = sigs.map(x => x.blockTime).filter(Boolean);
+      t.cSigs = sigs.length; t.cOldS = times.length ? Math.round(n / 1000 - Math.min(...times)) : 0; t.cSigs1h = times.filter(x => x > n / 1000 - 3600).length; t.cErr = sigs.filter(x => x.err).length; ok += 'c';
+    }
+    if (!ok) throw new Error(String((lg.reason || sg.reason)?.message || 'no data'));
+    t.fxOk = ok; t.fxAt = n; t.fxAge = Math.round((n - t.firstSeen) / 1000); // fxOk: h = holders answered, c = creator history answered
+  } catch (e) { t.fxErr = String(e.message || e).slice(0, 60); stats.probeErrs = (stats.probeErrs || 0) + 1; }
+  finally { probing = false; }
+}
+function archTok(t, why) { // one labelled row per token that leaves the market: features at probe time, price checkpoints, how far it went and where it ended
+  try {
+    archQ.push(JSON.stringify({ k: 'tok', mint: t.mint, sym: t.sym, venue: t.venue, why, createdAt: t.createdAt, firstSeen: t.firstSeen, droppedAt: now(), creator: t.creator || '', devBuy: t.devBuy || 0, mayhem: !!t.mayhem,
+      mcap0: t.mcap0, cp: t.cp || {}, athMcap: Math.round((t.ath || 0) * (t.supply || 1e9) * 10) / 10, last: Math.round((t.mcap || 0) * 10) / 10, progress: Math.round((t.progress || 0) * 1e3) / 1e3, fx: fxOf(t), fxErr: t.fxErr }));
+    if (archQ.length > 50000) archQ.splice(0, archQ.length - 50000);
+  } catch {}
+}
 // ---- permanent history (see store.archive). The engine keeps only the newest rows in its state file; this records everything as it happens.
 const archQ = [], archCur = { t: null, g: null, e: null, lt: null, lg: null }; let archSkipFirst = false;
 function archNew(list, key, kind) {
@@ -1698,6 +1759,7 @@ async function tick() {
   ladder();
   topUpUntested();
   if (now() - lastEvalAt >= CFG.EVAL_MIN * 60e3) evaluate();
+  checkpoints();
   if (stats.ticks % 5 === 0) prune();
   if (now() - lastSample >= 15e3) { sampleHistories(); lastSample = now(); }
   if (now() - lastSave >= CFG.SAVE_MS) { save(); lastSave = now(); }
@@ -1707,6 +1769,7 @@ async function mainLoop() {
   while (running) {
     const t0 = now();
     try { await tick(); } catch (e) { stats.lastError = e.message; console.error('tick error:', e.message); }
+    probeFeatures().catch(() => {}); // live loop only (tests and replays call tick() directly and never touch the network)
     if (CFG.RUN_MIN && now() - startedAt >= CFG.RUN_MIN * 60e3) { stop('run time reached'); break; }
     await sleep(Math.max(200, CFG.TICK_MS - (now() - t0)));
   }
@@ -1715,6 +1778,7 @@ function stop(why) {
   if (!running) return;
   running = false;
   for (const a of agents) a.eq = equity(a);
+  for (const t of tokens.values()) archTok(t, 'stop'); // tokens still on the market when the run ends keep their outcome row
   sampleHistories(); save();
   log('info', null, null, `stopped: ${why}`);
   store.final(snapshot(true));

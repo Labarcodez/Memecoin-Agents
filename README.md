@@ -176,3 +176,10 @@ Row kinds in the archive: `trade` (BUY/SELL/FAIL with reason, pnl, ret, slip), `
 ## Diagnosis scripts (`research/diagnosis/`)
 
 Read-only analyses on recorded market data (`record.mjs` output, not included in the repo): `recon.mjs` rebuilds token price paths; `base.mjs` random-entry baseline; `decomp.mjs` fees vs gross edge vs exits per squad; `stats2.mjs` stop-loss gap and how many trades it takes to see an edge; `gap.mjs` stop overshoot vs how often price is observed; `sizetest.mjs` account-size sensitivity; `cadence.mjs` recorded price update rate. Paths point at a local `work/backtest` checkout; edit the imports to your own.
+
+## Research features (finding an edge)
+
+The arena records what could separate good tokens from bad ones, without using it to trade:
+- Holder concentration (`hTop1/hTop5/hTop10` as a share of supply, curve account excluded) and creator wallet activity (`cSigs`, `cOldS` wallet age in seconds, `cSigs1h` signatures in the last hour, `cErr`), probed for tokens at 40+ SOL market cap plus a 1-in-8 sample of the rest, `FEATURE_PROBES_HOUR` (default 240) tokens an hour, 2 RPC calls each. `fxOk` says which half answered (`h`, `c`). Holder lookups need your own RPC (free public endpoints block them); creator history works on free ones.
+- Market-cap checkpoints at 30/60/120/300/600 s after launch (null when the token was not being watched at that moment).
+- One `tok` row per token that leaves the market, in the history archive: features, checkpoints, all-time-high and last market cap, why it was dropped. BUY trades carry the features known at purchase (`fx`).
