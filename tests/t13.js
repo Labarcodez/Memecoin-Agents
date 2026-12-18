@@ -2,6 +2,7 @@
 const ok = (c, m) => { if (!c) { console.log('FAIL', m); process.exitCode = 1; } else console.log('ok  ', m); };
 const note = m => console.log('NOTE', m);
 CFG.UNTESTED_TARGET = 15; CFG.SQUAD_MAX = 60; CFG.MIN_TRADES_TO_JUDGE = 3; CFG.TIER2_TRADES = 12; CFG.IDLE_EVALS = 2; CFG.REWARD_SOL = 2;
+CFG.MIN_TRADES_TO_JUDGE = 3; CFG.TIER2_TRADES = 12; CFG.EXAM1_WITHOUT_BEST = false; CFG.EXAM2_MIN_T = -Infinity; CFG.EARLY_KILL_DD = 0; CFG.EARLY_KILL_MIN_TRADES = 0; // pins the ladder as it was before 17 Dec 2026 (3 / 12 trades, no t-test, no early kill): this file tests mechanics, t20 tests the new thresholds
 const reset = () => { agents = []; graveyard = []; deadAgg = emptyAgg(); tokens.clear(); for (const k of Object.keys(fillWhy)) delete fillWhy[k]; };
 const total = () => agents.reduce((s, a) => s + a.eq - a.capital + (a.banked || 0), 0) + deadAgg.pnl;
 const near = (x, y, e = 1e-9) => Math.abs(x - y) < e;

@@ -17,6 +17,9 @@
  *         sat idle for IDLE_EVALS evaluations. Replacements are mutated crossovers of the squad's
  *         best agents; 20% of the time a fresh random genome is added to the squad instead.
  *
+ * Ladder (17 Dec 2026): untested seats per squad (SLOTS: Final Stretch 15, New Pairs 4, Migrated 4); exams at MIN_TRADES_TO_JUDGE=15 trades and TIER2_TRADES=60 trades
+ *         (ahead, ahead without the best trade, and for the second exam t >= EXAM2_MIN_T); early kill at EARLY_KILL_DD / EARLY_KILL_T. See README.
+ *
  * Data: GeckoTerminal for discovery (new pools, most active pools), Solana RPC getMultipleAccounts
  *       for live bonding-curve and PumpSwap reserves every tick, DexScreener for looking up the pool
  *       after a graduation, Jupiter for the SOL/USD price shown on the dashboard.
@@ -85,7 +88,7 @@ const CFG = {
   EVAL_MIN: num('EVAL_MIN', 10),
   KILL_DRAWDOWN: num('KILL_DRAWDOWN', 0.4),
   REWARD_SOL: num('REWARD_SOL', 2),
-  MIN_TRADES_TO_JUDGE: num('MIN_TRADES_TO_JUDGE', 3),
+  MIN_TRADES_TO_JUDGE: num('MIN_TRADES_TO_JUDGE', 15), // first exam (tier 0 -> 1): closed trades needed (was 3 until 17 Dec 2026: a 3-trade exam promotes losers about as often as winners)
   SKIP_MAYHEM: num('SKIP_MAYHEM', 1) !== 0, // never open a position in a pump.fun mayhem-mode coin (set SKIP_MAYHEM=0 to trade them again); an open position can still be sold
   // ---- LIVE TIER (tier 3). Shadow only in this build: no real order is ever sent. Every limit below is a hard cap, not a suggestion.
   LIVE_GATE_TRADES: num('LIVE_GATE_TRADES', 30), // a tier-2 agent needs this many trades at tier 2 before it can be copied into the live tier
@@ -103,9 +106,24 @@ const CFG = {
   LIVE_MAX_DD: num('LIVE_MAX_DD', 0.2), // lose this share from the peak: everything is sold and the tier stays halted until you resume it
   LIVE_FAIL_RATE: num('LIVE_FAIL_RATE', 0.5), // half of the last 20 orders failing halts entries for 15 minutes
   LIVE_BAL_MS: num('LIVE_BAL_MS', 30000), // how often the wallet's on-chain balance is read (read-only)
-  UNTESTED_TARGET: num('UNTESTED_TARGET', 15), // the ladder's bottom rung: every squad always holds this many untested agents; each one that moves up or is shut down is replaced at once
-  TIER2_TRADES: num('TIER2_TRADES', 12), // second exam: closed trades before a tier-1 agent is judged for tier 2
-  SQUAD_MAX: num('SQUAD_MAX', 60), // living agents per squad on all rungs together: the refill stops here
+  // ---- SQUAD FOCUS (17 Dec 2026). The bottom rung (untested, tier 0) is refilled per squad: each agent that moves up or is shut down is replaced by a newcomer
+  // until the squad holds SLOTS[squad] untested agents. Data from 152 h: New Pairs and Migrated lost money on every trade, Final Stretch lost the least, so FS keeps 15 slots and NP/MG 4.
+  SLOTS: { FINAL: num('SLOTS_FINAL', 15), NEW: num('SLOTS_NEW', 4), MIGRATED: num('SLOTS_MIGRATED', 4) },
+  // Cap on living agents per squad on all rungs together (each holds START_SOL, so this caps the capital a squad can have): the refill stops here. NP and MG tier-1/2 agents
+  // keep their seats but the squad never grows past its cap. A squad that is already over the cap (an older save) is not refilled until it falls under it.
+  SQUAD_CAP: { FINAL: num('SQUAD_MAX_FINAL', 60), NEW: num('SQUAD_MAX_NEW', 12), MIGRATED: num('SQUAD_MAX_MIGRATED', 12) },
+  // Legacy single-number mode: UNTESTED_TARGET=n gives every squad n slots and lifts the per-squad caps (SQUAD_MAX then applies to all). null = use SLOTS and SQUAD_CAP.
+  UNTESTED_TARGET: num('UNTESTED_TARGET', null),
+  SQUAD_MAX: num('SQUAD_MAX', 60), // living agents per squad on all rungs together (an upper bound for every squad; the per-squad SQUAD_CAP can only lower it)
+  // ---- EXAMS (17 Dec 2026). Per-trade SD is about 36%, so 3 and 12 trades promoted losers about as often as winners.
+  TIER2_TRADES: num('TIER2_TRADES', 60), // second exam (tier 1 -> 2): closed trades at tier 1 needed
+  EXAM1_WITHOUT_BEST: num('EXAM1_WITHOUT_BEST', 1) !== 0, // first exam: realized P&L minus the single best trade must still be positive (it was not required before 17 Dec 2026)
+  EXAM2_WITHOUT_BEST: num('EXAM2_WITHOUT_BEST', 1) !== 0, // second exam: the same
+  EXAM2_MIN_T: num('EXAM2_MIN_T', 1.0), // second exam: t-statistic of the per-trade returns (net of all costs) over the trades at this tier must be at least this (a non-finite value such as -Infinity switches the test off)
+  // Early kill, tiers 0 and 1 only (tier 2 keeps the 40% line and the live gate): a clearly losing agent is not carried to its exam.
+  EARLY_KILL_DD: num('EARLY_KILL_DD', 0.25), // shut down at once when equity is this share below capital (0 = off). KILL_DRAWDOWN (40%) stays for every tier
+  EARLY_KILL_T: num('EARLY_KILL_T', -1.5), // ...or when, after EARLY_KILL_MIN_TRADES trades at the tier, the t-statistic of its per-trade returns is at or below this
+  EARLY_KILL_MIN_TRADES: num('EARLY_KILL_MIN_TRADES', 30),
   IDLE_EVALS: num('IDLE_EVALS', 2),
   MAX_TRACKED: num('MAX_TRACKED', 190),
   RUN_MIN: num('RUN_MIN', 0),
@@ -124,6 +142,8 @@ const CFG = {
   FEATURE_PROBES_HOUR: num('FEATURE_PROBES_HOUR', 240), // research: tokens per hour probed for holder concentration and creator history (2 RPC calls each); 0 = off
   RPC_BUDGET_HOUR: num('RPC_BUDGET_HOUR', 0), // cap on calls per hour to your own RPC (first in the list); the rest go to the free one. 0 = no cap
   ORDER_TTL: num('ORDER_TTL', 4), // ticks a buy keeps trying to land before it is dropped
+  FILL_MODEL: String(ENV.FILL_MODEL ?? 'conservative'), // 'current': fill at the reserves of the tick the order lands. 'conservative': never better than the quote the agent saw when it decided (a favourable move between decision and landing is not credited, an adverse one is paid in full)
+  FILL_SLIP: num('FILL_SLIP', 0), // conservative mode only: extra adverse slippage per side (0.005 = 0.5%), a flat haircut on tokens bought / SOL received
   FEE_POLL_MS: num('FEE_POLL_MS', 30000),
   MIN_ORDER_SOL: num('MIN_ORDER_SOL', 0.05),
   SAVE_MS: num('SAVE_MS', 30000),
@@ -579,6 +599,10 @@ function payFailed(a, fees) {
   return cost;
 }
 const snapOf = t => ({ venue: t.venue, vSol: t.vSol, vTok: t.vTok, rTok: t.rTok, rSol: t.rSol, baseR: t.baseR, quoteR: t.quoteR, quoteV: t.quoteV, price: t.price, mcap: t.mcap });
+// Fill-model haircut. 'current' returns the landing quote untouched. 'conservative' caps it at the quote from the snapshot the agent decided on
+// (an order is exposed to every adverse move before it lands; a favourable move is not credited, because the audit could not show it is capturable:
+// it is not distinguishable from zero in the recordings and the landing-delay law is an assumption) and then takes FILL_SLIP off. No extra random draws.
+const fillCap = (land, seen) => CFG.FILL_MODEL === 'conservative' && Number.isFinite(seen) ? Math.min(land, seen) * (1 - CFG.FILL_SLIP) : land;
 // marginal price after putting our own netIn back into the pool (the state a real buy would have left)
 function adjPx(t, netIn) {
   const k = t.venue === 'curve' ? t.vSol * t.vTok : t.baseR * t.quoteR, V = (t.venue === 'curve' ? t.vSol : t.quoteR) + netIn;
@@ -671,6 +695,7 @@ function newAgent(squad, genes, parents = [], gen = 1, style = '') {
     capital: CFG.START_SOL, cash: CFG.START_SOL, positions: new Map(), pending: [], cooldown: new Map(),
     closed: 0, wins: 0, losses: 0, realized: 0, fees: 0, crowns: 0, peakEq: CFG.START_SOL, maxDD: 0,
     tier: 0, base: { closed: 0, wins: 0, losses: 0, realized: 0, fees: 0 }, banked: 0, career: [], // see promote(): each promotion starts a fresh account; the profit is banked
+    rs: { n: 0, s: 0, ss: 0 }, // running sums of the per-trade returns at the current tier (for the t-statistic); restarted at each promotion
     bornAt: now(), tradesWindow: 0, idleEvals: 0, eqHist: [[now(), CFG.START_SOL]], alive: true, eq: CFG.START_SOL,
   };
   ensureLearn(a); ensureCost(a);
@@ -698,6 +723,27 @@ const lifePnl = a => (a.banked || 0) + a.eq - a.capital; // everything the agent
 // Trades needed at the current tier before its exam; 0 = no exam (tier 2 is the top paper tier: a future live tier would be examined from here)
 const examNeed = a => (tierOf(a) === 0 ? CFG.MIN_TRADES_TO_JUDGE : tierOf(a) === 1 ? CFG.TIER2_TRADES : 0);
 const examDue = a => { const n = examNeed(a); return n > 0 && tierClosed(a) >= n; };
+const ENGINE_VERSION = '2026-12-17 focus-fs';
+// Per-squad refill: untested seats to keep full, and the most living agents the squad may hold (see CFG.SLOTS / CFG.SQUAD_CAP; UNTESTED_TARGET is the legacy uniform mode).
+const slotsOf = squad => CFG.UNTESTED_TARGET ?? CFG.SLOTS[squad] ?? 15;
+const capOf = squad => (CFG.UNTESTED_TARGET !== null ? CFG.SQUAD_MAX : Math.min(CFG.SQUAD_MAX, CFG.SQUAD_CAP[squad] ?? Infinity));
+// Best single trade at the current tier: the running best, else (an older save) the book of the last 60 trades when it covers the tier.
+const bestAtTier = a => { const b = bestOf(a); if (b !== null) return b; const n = Math.min(tierClosed(a), (a.book || []).length); return n > 0 ? Math.max(...a.book.slice(-n).map(r => r.pnl)) : null; };
+// t-statistic of the per-trade returns (net of every cost: pnl / SOL in) over the trades at the current tier. Exact from running sums (a.rs, restarted at each promotion);
+// an agent loaded from an older save without them falls back to its book (last 60 trades), like the live gate.
+function tierTStat(a) {
+  const n = tierClosed(a), r = a.rs;
+  if (r && r.n === n && n >= 5) { const m = r.s / n, v = Math.max(0, (r.ss - n * m * m) / (n - 1)); return v > 1e-12 ? m / Math.sqrt(v / n) : (m > 0 ? 99 : 0); }
+  return liveTStat(a);
+}
+// The exam rules: [pass, why not]. Both exams: ahead of the account (realized and in total) and still ahead without the single best trade. Second exam: also t >= EXAM2_MIN_T.
+function examVerdict(a) {
+  const rr = tierRealized(a), pnl = a.eq - a.capital;
+  if (!(rr > 0 && pnl > 0)) return [false, 'not ahead of its capital'];
+  if (tierOf(a) === 0 ? CFG.EXAM1_WITHOUT_BEST : CFG.EXAM2_WITHOUT_BEST) { const b = bestAtTier(a); if (b === null || !(rr - b > 0)) return [false, 'ahead only because of its best trade']; }
+  if (tierOf(a) === 1 && Number.isFinite(CFG.EXAM2_MIN_T)) { const t = tierTStat(a); if (t === null || !(t >= CFG.EXAM2_MIN_T)) return [false, `t-statistic ${t === null ? 'n/a' : t.toFixed(2)} below ${CFG.EXAM2_MIN_T}`]; }
+  return [true, ''];
+}
 // Parents for newcomers: tier 2 first (ahead over its whole career), then tier 1 agents that are ahead over their career and not behind their fresh bankroll.
 const breedOk = a => (tierOf(a) >= 2 ? lifePnl(a) > 0 : tierOf(a) === 1 && lifePnl(a) > 0 && a.eq >= a.capital);
 const fillWhy = {}; // squad -> [{ name, moved }]: why each empty untested seat is being refilled (a death or a promotion), for the log line
@@ -1038,25 +1084,26 @@ function tryBuy(a, o) {
   }
   c.sent++; w.sent++;
   let plat = size * CFG.PLATFORM_FEE, into = size - plat;
-  const fee = feeOf(t), amount = quoteBuy(t, into);
-  if (t.venue === 'curve' && amount >= t.rTok - 1e-6) { // the curve sells out: pay only for the tokens that were left
-    const need = (t.vSol * t.vTok / (t.vTok - amount) - t.vSol) / (1 - fee);
+  const fee = feeOf(t), amount0 = quoteBuy(t, into); // amount0: tokens the landing reserves would give
+  if (t.venue === 'curve' && amount0 >= t.rTok - 1e-6) { // the curve sells out: pay only for the tokens that were left
+    const need = (t.vSol * t.vTok / (t.vTok - amount0) - t.vSol) / (1 - fee);
     if (need < into) { into = need; size = into / (1 - CFG.PLATFORM_FEE); plat = size - into; }
   }
-  const expect = o.snap ? quoteBuy(o.snap, into) : amount;
-  if (!(amount > 0)) { c.sent--; w.sent--; return 'done'; }
-  if (amount < expect * (1 - a.genes.slip)) { // the price ran past the tolerance: the buy fails on chain
+  const expect = o.snap ? quoteBuy(o.snap, into) : amount0;
+  if (!(amount0 > 0)) { c.sent--; w.sent--; return 'done'; }
+  if (amount0 < expect * (1 - a.genes.slip)) { // the price ran past the tolerance: the buy fails on chain
     payFailed(a, fees);
     a.cooldown.set(t.mint, now() - 15 * 60e3 + 20e3); // don't chase it again for 20 s
-    recordTrade(a, 'FAIL', t, 0, 0, `buy failed: price moved ${pc(expect / amount - 1)} > ${pc(a.genes.slip)} tolerance`, undefined, undefined, { fee: r4(fees.base + fees.pri) });
+    recordTrade(a, 'FAIL', t, 0, 0, `buy failed: price moved ${pc(expect / amount0 - 1)} > ${pc(a.genes.slip)} tolerance`, undefined, undefined, { fee: r4(fees.base + fees.pri) });
     return 'done';
   }
-  const net = into * (1 - fee), px0 = o.snap?.price || t.price;
+  const amount = o.snap && o.snap.venue === t.venue ? fillCap(amount0, expect) : amount0; // what the fill model credits
+  const net = into * (1 - fee), px0 = o.snap?.price || t.price, pxL = t.price * amount0 / amount; // pxL: landing price as filled (= t.price in 'current')
   a.accts ||= {}; const acct = a.accts[t.venue] ? 0 : CFG.ACCT_RENT; a.accts[t.venue] = 1; // pump.fun's volume tracker, once per program
   c.accounts = (c.accounts || 0) + acct;
   c.landed++; c.dex += into * fee; c.platform += plat; c.base += fees.base; c.pri += fees.pri; c.tip += fees.tip;
-  c.impact += net - amount * t.price; c.drift += amount * (t.price - px0);
-  w.landed++; w.txFees += fees.total; w.vol += size; w.drift += amount * (t.price - px0); w.buyNet += net;
+  c.impact += net - amount * pxL; c.drift += amount * (pxL - px0);
+  w.landed++; w.txFees += fees.total; w.vol += size; w.drift += amount * (pxL - px0); w.buyNet += net;
   a.cash -= size + fees.total + rent + acct; a.fees += into * fee + plat + fees.total + acct;
   a.positions.set(t.mint, { mint: t.mint, sym: t.sym, tokens: amount, solIn: size, netIn: net, txIn: fees.total, rent, failCost: 0, fails: 0, acct, openedAt: now(), peakRet: 0, minRet: 0, ret: 0, entryMcap: t.mcap, entryVenue: t.venue, ef: o.ef || entrySetup(a, t), slipIn: r4(1 - amount * px0 / net) });
   a.tradesWindow++; a.cooldown.set(t.mint, now());
@@ -1077,18 +1124,19 @@ function trySell(a, o, force = false) {
   if (!force && !lands(a)) { o.tries++; return 'wait'; }
   c.sent++; w.sent++;
   const fee = feeOf(t), netIn = p.netIn ?? p.solIn * (1 - fee);
-  const gross = quoteSell(t, p.tokens, netIn), expect = o.snap ? quoteSell(o.snap, p.tokens, netIn) : gross;
+  const gross0 = quoteSell(t, p.tokens, netIn), expect = o.snap ? quoteSell(o.snap, p.tokens, netIn) : gross0; // gross0: SOL the landing reserves would pay
   // An exit that keeps failing widens its own tolerance (x3 after one failure, x5 after two, up to 90%): being stuck in a falling coin costs more than a worse fill.
   const sellTol = Math.min(0.9, a.genes.slip * (1 + 2 * (p.fails || 0)));
-  if (!force && gross < expect * (1 - sellTol)) { // dumped past the tolerance: the sell fails, the position stays
+  if (!force && gross0 < expect * (1 - sellTol)) { // dumped past the tolerance: the sell fails, the position stays
     const cost = payFailed(a, fees); p.failCost = (p.failCost || 0) + cost; p.fails = (p.fails || 0) + 1;
-    recordTrade(a, 'FAIL', t, 0, 0, `sell failed (${o.reason}): price moved ${pc(gross / expect - 1)}, past ${pc(-sellTol)} tolerance`, undefined, undefined, { fee: r4(cost) });
+    recordTrade(a, 'FAIL', t, 0, 0, `sell failed (${o.reason}): price moved ${pc(gross0 / expect - 1)}, past ${pc(-sellTol)} tolerance`, undefined, undefined, { fee: r4(cost) });
     return 'done'; // the exit rule fires again next tick with a fresh quote
   }
+  const gross = o.snap && o.snap.venue === t.venue ? fillCap(gross0, expect) : gross0; // what the fill model credits
   const plat = gross * CFG.PLATFORM_FEE, pre = gross / (1 - fee);
-  const px0 = o.snap ? adjPx(o.snap, netIn) : adjPx(t, netIn), pxNow = adjPx(t, netIn);
+  const px0 = o.snap ? adjPx(o.snap, netIn) : adjPx(t, netIn), pxNow0 = adjPx(t, netIn), pxNow = pxNow0 * (gross0 > 0 ? gross / gross0 : 1); // pxNow: landing price as filled
   c.landed++; c.dex += pre - gross; c.platform += plat; c.base += fees.base; c.pri += fees.pri; c.tip += fees.tip;
-  c.impact += p.tokens * pxNow - pre; c.drift += p.tokens * (px0 - pxNow);
+  c.impact += p.tokens * pxNow0 - gross0 / (1 - fee); c.drift += p.tokens * (px0 - pxNow);
   w.landed++; w.txFees += fees.total; w.vol += gross;
   a.fees += pre - gross + plat + fees.total;
   return closePosition(a, p, t, o.reason, gross - plat - fees.total + (p.rent || 0), fees.total, { fee: r4(fees.total), slip: r4(1 - pre / (p.tokens * px0)), wait: o.tries });
@@ -1101,11 +1149,12 @@ function closePosition(a, p, t, reason, proceeds, sellFees, x) {
   const pnl = proceeds - (p.rent || 0) - (p.solIn + (p.txIn ?? 0.0015)) - (p.failCost || 0) - (p.acct || 0);
   const was = a.closed, prevBest = bestOf(a); // before this trade is counted
   a.realized += pnl; a.closed++; pnl > 0 ? a.wins++ : a.losses++; a.failClosed = (a.failClosed || 0) + (p.failCost || 0);
+  if (a.rs) { const r = pnl / p.solIn; if (Number.isFinite(r)) { a.rs.n++; a.rs.s += r; a.rs.ss += r * r; } } // a missed trade leaves rs.n behind tierClosed: tierTStat then falls back to the book
   if (prevBest !== null || was === (a.base?.closed || 0)) a.bestPnl = Math.max(prevBest ?? -Infinity, pnl);
   if (tierOf(a) === 0 && tierClosed(a) === CFG.MIN_TRADES_TO_JUDGE) { // record complete: it opens nothing new, settles what it holds, then the first exam decides
     a.testedAt = now();
     log('info', a.squad, a.name, `finished testing after ${a.closed} trades (realized ${a.realized >= 0 ? '+' : ''}${a.realized.toFixed(3)} SOL): the first exam decides`);
-    jot(a, 'note', `Finished testing: ${a.closed} closed trades, realized ${a.realized >= 0 ? '+' : ''}${a.realized.toFixed(3)} SOL. Ahead of my capital means I move up to tier 1; anything else means I am shut down.`);
+    jot(a, 'note', `Finished testing: ${a.closed} closed trades, realized ${a.realized >= 0 ? '+' : ''}${a.realized.toFixed(3)} SOL. Ahead of my capital and still ahead without my best trade means I move up to tier 1; anything else means I am shut down.`);
   }
   a.positions.delete(p.mint); a.tradesWindow++; p.txOut = sellFees;
   recordTrade(a, 'SELL', t || { sym: p.sym, mint: p.mint, mcap: 0, venue: p.entryVenue }, proceeds - (p.rent || 0) + sellFees, p.tokens, reason, pnl, pnl / p.solIn, x || undefined);
@@ -1159,7 +1208,7 @@ function kill(a, cause) {
 }
 const deathLog = {}; // squad -> the last causes of death, told to every newcomer
 function spawn(squad, why, fill = false) {
-  const reason = fill ? (why ? `filling the untested rung after ${why} moved up` : `keeping ${CFG.UNTESTED_TARGET} untested agents in the squad`) : (why ? `replacing ${why}` : `keeping ${CFG.UNTESTED_TARGET} untested agents in the squad`);
+  const reason = fill ? (why ? `filling the untested rung after ${why} moved up` : `keeping ${slotsOf(squad)} untested agents in the squad`) : (why ? `replacing ${why}` : `keeping ${slotsOf(squad)} untested agents in the squad`);
   const elite = agents.filter(x => x.alive && x.squad === squad && breedOk(x)).sort((x, y) => tierOf(y) - tierOf(x) || lifePnl(y) - lifePnl(x)); // not bred from one lucky trade; tier 2 parents first
   let a;
   if (elite.length && Math.random() < 0.7) {
@@ -1173,7 +1222,7 @@ function spawn(squad, why, fill = false) {
     jot(a, 'note', `Fresh random genome, ${reason}. No inherited lessons.`);
     log('spawn', squad, a.name, `fresh random genome, ${reason}`);
   }
-  jot(a, 'note', `The ladder: I start untested. After ${CFG.MIN_TRADES_TO_JUDGE} closed trades I am shut down unless I am ahead of my capital; then I am tier 1. After ${CFG.TIER2_TRADES} closed trades I am shut down again unless I am still ahead without my best trade; then I am tier 2. Losing ${(CFG.KILL_DRAWDOWN * 100).toFixed(0)}% of capital ends me at once.${deathLog[squad]?.length ? ` Recently shut down in my squad: ${deathLog[squad].slice(-3).join('; ')}.` : ''}`);
+  jot(a, 'note', `The ladder: I start untested. After ${CFG.MIN_TRADES_TO_JUDGE} closed trades I am shut down unless I am ahead of my capital and still ahead without my best trade; then I am tier 1. After ${CFG.TIER2_TRADES} closed trades I am shut down again unless I am ahead, still ahead without my best trade and my per-trade t-statistic is at least ${CFG.EXAM2_MIN_T}; then I am tier 2. Losing ${(CFG.EARLY_KILL_DD * 100).toFixed(0)}% of capital before tier 2, or a t-statistic of ${CFG.EARLY_KILL_T} or lower after ${CFG.EARLY_KILL_MIN_TRADES} trades, ends me early; losing ${(CFG.KILL_DRAWDOWN * 100).toFixed(0)}% of capital ends me at once at any tier.${deathLog[squad]?.length ? ` Recently shut down in my squad: ${deathLog[squad].slice(-3).join('; ')}.` : ''}`);
   return a;
 }
 // The bottom rung always stays full: each agent that moves up a tier or is shut down is replaced by a newcomer in the same squad.
@@ -1181,7 +1230,8 @@ function topUpUntested() {
   for (const squad of Object.keys(SQUADS)) {
     const live = agents.filter(a => a.alive && a.squad === squad);
     let fresh = live.filter(untested).length, total = live.length;
-    while (fresh < CFG.UNTESTED_TARGET && total < CFG.SQUAD_MAX) { const w = fillWhy[squad]?.shift(); spawn(squad, w ? w.name : null, !!(w && w.moved)); fresh++; total++; }
+    const want = slotsOf(squad), cap = capOf(squad); // a squad over its slot count or its cap (an older save) simply is not refilled until it is back under
+    while (fresh < want && total < cap) { const w = fillWhy[squad]?.shift(); spawn(squad, w ? w.name : null, !!(w && w.moved)); fresh++; total++; }
     if (fillWhy[squad]?.length > 40) fillWhy[squad].length = 0;
   }
 }
@@ -1189,20 +1239,31 @@ function topUpUntested() {
 // Passing = a FRESH START at the next tier (see promote); failing = shut down.
 function ladder() {
   for (const a of [...agents]) {
-    if (!a.alive || !examDue(a)) continue;
+    if (!a.alive) continue;
+    const early = earlyKillWhy(a); // a clearly losing agent is not carried to its exam (open positions are sold by kill)
+    if (early) { kill(a, early); continue; }
+    if (!examDue(a)) continue;
     if (a.positions.size || a.pending.length) continue;
     a.eq = equity(a);
     const tier = tierOf(a), pnl = a.eq - a.capital, rr = tierRealized(a), tc = tierClosed(a);
     const real = `${rr >= 0 ? '+' : ''}${rr.toFixed(3)} SOL realized, ${pnl >= 0 ? '+' : ''}${pnl.toFixed(3)} SOL in total`;
+    const [pass, why] = examVerdict(a);
     if (tier === 0) {
-      if (rr > 0 && pnl > 0) { (fillWhy[a.squad] ||= []).push({ name: a.name, moved: true }); promote(a, `passed the first exam after ${tc} trades (${real})`); }
-      else kill(a, `failed the ${CFG.MIN_TRADES_TO_JUDGE}-trade exam: not ahead of its capital (${real})`);
+      if (pass) { (fillWhy[a.squad] ||= []).push({ name: a.name, moved: true }); promote(a, `passed the first exam after ${tc} trades (${real}), still ahead without its best trade`); }
+      else kill(a, `failed the ${CFG.MIN_TRADES_TO_JUDGE}-trade exam: ${why} (${real})`);
     } else {
-      const rb = robustScore(a);
-      if (rr > 0 && pnl > 0 && (rb === null || rb > 0)) promote(a, `passed the second exam after ${tc} trades at tier 1 (${real}), still ahead without its best trade`);
-      else kill(a, `failed the ${CFG.TIER2_TRADES}-trade exam: ${rr > 0 && pnl > 0 ? 'ahead only because of its best trade' : 'not ahead of its capital'} (${real})`);
+      if (pass) promote(a, `passed the second exam after ${tc} trades at tier 1 (${real}), still ahead without its best trade${Number.isFinite(CFG.EXAM2_MIN_T) ? `, t-statistic ${tierTStat(a).toFixed(2)}` : ''}`);
+      else kill(a, `failed the ${CFG.TIER2_TRADES}-trade exam: ${why} (${real})`);
     }
   }
+}
+// Early kill (tiers 0 and 1): after EARLY_KILL_MIN_TRADES trades at the tier a t-statistic of EARLY_KILL_T or lower means the agent is losing on average beyond noise.
+// (The equity-based -EARLY_KILL_DD rule runs every tick in riskCheck.)
+function earlyKillWhy(a) {
+  if (!(examNeed(a) > 0) || !(CFG.EARLY_KILL_MIN_TRADES > 0)) return null;
+  const n = tierClosed(a); if (n < CFG.EARLY_KILL_MIN_TRADES) return null;
+  const t = tierTStat(a);
+  return t !== null && t <= CFG.EARLY_KILL_T ? `early kill: t-statistic ${t.toFixed(2)} over ${n} trades at tier ${tierOf(a)}, at or below ${CFG.EARLY_KILL_T}` : null;
 }
 // A promotion is a fresh start: the profit is banked, the account goes back to START_SOL, and the trade count, realized P&L, best trade, peak and
 // drawdown restart. Genome, journal, lessons and name stay. The next exam then judges only what the agent does at its new tier, with the same
@@ -1215,10 +1276,11 @@ function promote(a, why) {
   a.banked = (a.banked || 0) + earned;
   a.capital = a.cash = a.eq = a.peakEq = CFG.START_SOL; a.maxDD = 0; a.bestPnl = null; a.idleEvals = 0; a.tradesWindow = 0;
   a.base = { closed: a.closed, wins: a.wins, losses: a.losses, realized: a.realized, fees: a.fees };
+  a.rs = { n: 0, s: 0, ss: 0 };
   a.tier = to; a.tierAt = now(); if (to === 1) a.exam1 = now(); else a.exam2 = now();
   a.eqHist.push([now(), CFG.START_SOL]);
   log(to === 2 ? 'reward' : 'info', a.squad, a.name, `${why}: moves up to tier ${to} with a fresh ${CFG.START_SOL} SOL account (${earned >= 0 ? '+' : ''}${earned.toFixed(3)} SOL banked, ${r4(a.banked)} in all)`);
-  jot(a, 'note', `Promoted to tier ${to}: ${why}. My profit of ${earned >= 0 ? '+' : ''}${earned.toFixed(3)} SOL is banked (${r4(a.banked)} in all) and I start again with ${CFG.START_SOL} SOL, a trade count of 0 and no best trade. ${to === 1 ? `My next exam comes after ${CFG.TIER2_TRADES} trades at this tier.` : 'Tier 2 has no further exam, but the kill line is still 40% below this fresh account and I can still be cut when I fall behind.'}`);
+  jot(a, 'note', `Promoted to tier ${to}: ${why}. My profit of ${earned >= 0 ? '+' : ''}${earned.toFixed(3)} SOL is banked (${r4(a.banked)} in all) and I start again with ${CFG.START_SOL} SOL, a trade count of 0 and no best trade. ${to === 1 ? `My next exam comes after ${CFG.TIER2_TRADES} trades at this tier: ahead, still ahead without my best trade, and a t-statistic of at least ${CFG.EXAM2_MIN_T}.` : 'Tier 2 has no further exam, but the kill line is still 40% below this fresh account and I can still be cut when I fall behind.'}`);
 }
 function evaluate() {
   evalCount++; lastEvalAt = now();
@@ -1256,6 +1318,7 @@ function riskCheck() {
     a.peakEq = Math.max(a.peakEq, a.eq);
     a.maxDD = Math.max(a.maxDD, 1 - a.eq / a.peakEq);
     if (a.eq <= a.capital * (1 - CFG.KILL_DRAWDOWN)) kill(a, `lost ${(CFG.KILL_DRAWDOWN * 100).toFixed(0)}% of capital`);
+    else if (CFG.EARLY_KILL_DD > 0 && examNeed(a) > 0 && a.eq <= a.capital * (1 - CFG.EARLY_KILL_DD)) kill(a, `early kill: lost ${(CFG.EARLY_KILL_DD * 100).toFixed(0)}% of capital before passing the second exam`); // tiers 0 and 1 only
   }
 }
 
@@ -1528,7 +1591,9 @@ function summary(a, withHist = true, journalN = 25, withBook = false) {
     closed: a.closed, wins: a.wins, losses: a.losses, realized: r4(a.realized), fees: r4(a.fees), crowns: a.crowns, idleEvals: a.idleEvals, tradesWindow: a.tradesWindow,
     bornAt: a.bornAt, diedAt: a.diedAt, cause: a.cause,
     // best single closed trade (SOL), only when the book (last 60 trades) covers every closed trade: realized minus this = P&L without its luckiest trade
-    bestTrade: tierClosed(a) >= 2 && bestOf(a) !== null ? r4(bestOf(a)) : null, robust: robustScore(a) === null ? null : r4(robustScore(a)), crownOk: crownOk(a), untested: untested(a), tier: tierOf(a), tierClosed: tierClosed(a), tierRealized: r4(tierRealized(a)), tierWins: a.wins - (a.base?.wins || 0), examNeed: examNeed(a), judging: examDue(a), banked: r4(a.banked || 0), lifePnl: r4(lifePnl(a)), career: a.career || [], tierAt: a.tierAt || null, testedAt: a.testedAt || null,
+    bestTrade: tierClosed(a) >= 2 && bestOf(a) !== null ? r4(bestOf(a)) : null, robust: robustScore(a) === null ? null : r4(robustScore(a)), crownOk: crownOk(a), untested: untested(a), tier: tierOf(a), tierClosed: tierClosed(a), tierRealized: r4(tierRealized(a)), tierWins: a.wins - (a.base?.wins || 0), examNeed: examNeed(a), judging: examDue(a), banked: r4(a.banked || 0), lifePnl: r4(lifePnl(a)),
+    earnedTier: r4(a.eq - a.capital), bankedEarlier: r4(a.banked || 0), tierTStat: tierTStat(a) === null ? null : r4(tierTStat(a)), // honest P&L: earned at the current tier (since the last promotion) vs profit banked at earlier exams; tierClosed = trades since promotion
+    career: a.career || [], tierAt: a.tierAt || null, testedAt: a.testedAt || null,
     positions: [...a.positions.values()].map(p => { const t = tokens.get(p.mint); return { sym: p.sym, mint: p.mint, solIn: r4(p.solIn), value: r4(p.lastValue ?? p.solIn), ret: r4(p.ret || 0), heldS: Math.round((now() - p.openedAt) / 1000), mcap: t ? Math.round(t.mcap) : 0, venue: t?.venue, progress: t ? r4(t.progress) : 0, migrating: !!t?.migrating, mayhem: !!t?.mayhem }; }),
     lessons: a.lessons,
     cost: Object.fromEntries(Object.entries(ensureCost(a)).map(([k, v]) => [k, r4(v * 1e4) / 1e4])), txNow: Object.fromEntries(Object.entries(txFees(a, 'curve')).map(([k, v]) => [k, r4(v * 1e4) / 1e4])),
@@ -1570,7 +1635,8 @@ function snapshot(full = false) {
   const curves = [...tokens.values()].filter(t => t.venue === 'curve');
   return {
     startedAt, now: now(), evalCount, lastEvalAt, nextEvalAt: lastEvalAt + CFG.EVAL_MIN * 60e3, solUsd,
-    cfg: { START_SOL: CFG.START_SOL, AGENTS_PER_SQUAD: CFG.AGENTS_PER_SQUAD, TICK_MS: CFG.TICK_MS, EVAL_MIN: CFG.EVAL_MIN, KILL_DRAWDOWN: CFG.KILL_DRAWDOWN, REWARD_SOL: CFG.REWARD_SOL, MIN_TRADES_TO_JUDGE: CFG.MIN_TRADES_TO_JUDGE, UNTESTED_TARGET: CFG.UNTESTED_TARGET, SQUAD_MAX: CFG.SQUAD_MAX, IDLE_EVALS: CFG.IDLE_EVALS, CURVE_FEE: CFG.CURVE_FEE, AMM_FEE: CFG.AMM_FEE, AMM_TIERS, ACCT_RENT: CFG.ACCT_RENT, RPC_BUDGET_HOUR: CFG.RPC_BUDGET_HOUR, BASE_FEE_LAMPORTS: CFG.BASE_FEE_LAMPORTS, CU_CURVE: CFG.CU_CURVE, CU_AMM: CFG.CU_AMM, JITO: CFG.JITO, PLATFORM_FEE: CFG.PLATFORM_FEE, ATA_RENT: CFG.ATA_RENT, LAND_MIN, LAND_MAX, LEARN , TIER2_TRADES: CFG.TIER2_TRADES},
+    cfg: { START_SOL: CFG.START_SOL, AGENTS_PER_SQUAD: CFG.AGENTS_PER_SQUAD, TICK_MS: CFG.TICK_MS, EVAL_MIN: CFG.EVAL_MIN, KILL_DRAWDOWN: CFG.KILL_DRAWDOWN, REWARD_SOL: CFG.REWARD_SOL, MIN_TRADES_TO_JUDGE: CFG.MIN_TRADES_TO_JUDGE, UNTESTED_TARGET: CFG.UNTESTED_TARGET, SQUAD_MAX: CFG.SQUAD_MAX, SLOTS: Object.fromEntries(Object.keys(SQUADS).map(k => [k, slotsOf(k)])), SQUAD_CAP: Object.fromEntries(Object.keys(SQUADS).map(k => [k, capOf(k)])),
+      EXAM1_WITHOUT_BEST: CFG.EXAM1_WITHOUT_BEST, EXAM2_WITHOUT_BEST: CFG.EXAM2_WITHOUT_BEST, EXAM2_MIN_T: CFG.EXAM2_MIN_T, EARLY_KILL_DD: CFG.EARLY_KILL_DD, EARLY_KILL_T: CFG.EARLY_KILL_T, EARLY_KILL_MIN_TRADES: CFG.EARLY_KILL_MIN_TRADES, VERSION: ENGINE_VERSION, IDLE_EVALS: CFG.IDLE_EVALS, CURVE_FEE: CFG.CURVE_FEE, AMM_FEE: CFG.AMM_FEE, AMM_TIERS, ACCT_RENT: CFG.ACCT_RENT, RPC_BUDGET_HOUR: CFG.RPC_BUDGET_HOUR, BASE_FEE_LAMPORTS: CFG.BASE_FEE_LAMPORTS, CU_CURVE: CFG.CU_CURVE, CU_AMM: CFG.CU_AMM, JITO: CFG.JITO, PLATFORM_FEE: CFG.PLATFORM_FEE, ATA_RENT: CFG.ATA_RENT, LAND_MIN, LAND_MAX, LEARN , TIER2_TRADES: CFG.TIER2_TRADES},
     market: { tracked: tokens.size, mayhemTracked: [...tokens.values()].filter(t => t.mayhem && !t.dead).length, curves: curves.length, finalStretch: curves.filter(t => t.progress >= 0.5).length, migrated: tokens.size - curves.length, ...stats, rpcMs: Math.round(stats.rpcMs), rpcEndpoints: RPCS.map(e => ({ host: e.host, chunk: e.chunk, resting: e.until > now() })) },
     fees: { ...feeMkt, cost: costTotals(), rpcUsage: rpcUsage() },
     totals: { equity: r4(eq), capital: r4(capital), livePnl: r4(eq - capital + banked), banked: r4(banked), deadPnl: r4(graveyardPnl()), pnl: r4(eq - capital + banked + graveyardPnl()), born: seq.id, dead: deadAgg.count, trades: trades.length },
@@ -1705,6 +1771,13 @@ function load() {
       a.capital = Number.isFinite(a.capital) && a.capital > 0 ? a.capital : CFG.START_SOL;
       for (const k of ['cash', 'realized', 'fees', 'eq', 'peakEq', 'maxDD']) if (!Number.isFinite(a[k])) a[k] = k === 'eq' || k === 'peakEq' || k === 'cash' ? a.capital : 0;
       a.tier ??= a.exam2 ? 2 : a.exam1 ? 1 : 0; a.base ||= { closed: 0, wins: 0, losses: 0, realized: 0, fees: 0 }; a.banked = Number.isFinite(a.banked) ? a.banked : 0; a.career ||= [];
+      // Running sums for the t-statistic (an older save has none): exact when the book covers every trade at the tier, else left out and tierTStat falls back to the book.
+      if (!(a.rs && Number.isFinite(a.rs.n) && Number.isFinite(a.rs.s) && Number.isFinite(a.rs.ss))) {
+        const n = a.closed - (a.base.closed || 0), bk = Array.isArray(a.book) ? a.book : [];
+        if (n <= 0) a.rs = { n: 0, s: 0, ss: 0 };
+        else if (bk.length >= n && bk.slice(-n).every(r => Number.isFinite(r.ret))) { let q = 0, q2 = 0; for (const r of bk.slice(-n)) { q += r.ret; q2 += r.ret * r.ret; } a.rs = { n, s: q, ss: q2 }; }
+        else a.rs = null;
+      }
       for (const [m, p] of [...a.positions]) if (!(p.solIn > 0 && p.tokens > 0)) a.positions.delete(m);
       fixGenes(a.genes, a.squad);
     }

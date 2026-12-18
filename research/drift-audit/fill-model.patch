@@ -1,0 +1,151 @@
+--- a/arena.mjs
++++ b/arena.mjs
+@@ -124,6 +124,8 @@
+   FEATURE_PROBES_HOUR: num('FEATURE_PROBES_HOUR', 240), // research: tokens per hour probed for holder concentration and creator history (2 RPC calls each); 0 = off
+   RPC_BUDGET_HOUR: num('RPC_BUDGET_HOUR', 0), // cap on calls per hour to your own RPC (first in the list); the rest go to the free one. 0 = no cap
+   ORDER_TTL: num('ORDER_TTL', 4), // ticks a buy keeps trying to land before it is dropped
++  FILL_MODEL: String(ENV.FILL_MODEL ?? 'conservative'), // 'current': fill at the reserves of the tick the order lands. 'conservative': never better than the quote the agent saw when it decided (a favourable move between decision and landing is not credited, an adverse one is paid in full)
++  FILL_SLIP: num('FILL_SLIP', 0), // conservative mode only: extra adverse slippage per side (0.005 = 0.5%), a flat haircut on tokens bought / SOL received
+   FEE_POLL_MS: num('FEE_POLL_MS', 30000),
+   MIN_ORDER_SOL: num('MIN_ORDER_SOL', 0.05),
+   SAVE_MS: num('SAVE_MS', 30000),
+@@ -579,6 +581,10 @@
+   return cost;
+ }
+ const snapOf = t => ({ venue: t.venue, vSol: t.vSol, vTok: t.vTok, rTok: t.rTok, rSol: t.rSol, baseR: t.baseR, quoteR: t.quoteR, quoteV: t.quoteV, price: t.price, mcap: t.mcap });
++// Fill-model haircut. 'current' returns the landing quote untouched. 'conservative' caps it at the quote from the snapshot the agent decided on
++// (an order is exposed to every adverse move before it lands; a favourable move is not credited, because the audit could not show it is capturable:
++// it is not distinguishable from zero in the recordings and the landing-delay law is an assumption) and then takes FILL_SLIP off. No extra random draws.
++const fillCap = (land, seen) => CFG.FILL_MODEL === 'conservative' && Number.isFinite(seen) ? Math.min(land, seen) * (1 - CFG.FILL_SLIP) : land;
+ // marginal price after putting our own netIn back into the pool (the state a real buy would have left)
+ function adjPx(t, netIn) {
+   const k = t.venue === 'curve' ? t.vSol * t.vTok : t.baseR * t.quoteR, V = (t.venue === 'curve' ? t.vSol : t.quoteR) + netIn;
+@@ -1038,25 +1044,26 @@
+   }
+   c.sent++; w.sent++;
+   let plat = size * CFG.PLATFORM_FEE, into = size - plat;
+-  const fee = feeOf(t), amount = quoteBuy(t, into);
+-  if (t.venue === 'curve' && amount >= t.rTok - 1e-6) { // the curve sells out: pay only for the tokens that were left
+-    const need = (t.vSol * t.vTok / (t.vTok - amount) - t.vSol) / (1 - fee);
++  const fee = feeOf(t), amount0 = quoteBuy(t, into); // amount0: tokens the landing reserves would give
++  if (t.venue === 'curve' && amount0 >= t.rTok - 1e-6) { // the curve sells out: pay only for the tokens that were left
++    const need = (t.vSol * t.vTok / (t.vTok - amount0) - t.vSol) / (1 - fee);
+     if (need < into) { into = need; size = into / (1 - CFG.PLATFORM_FEE); plat = size - into; }
+   }
+-  const expect = o.snap ? quoteBuy(o.snap, into) : amount;
+-  if (!(amount > 0)) { c.sent--; w.sent--; return 'done'; }
+-  if (amount < expect * (1 - a.genes.slip)) { // the price ran past the tolerance: the buy fails on chain
++  const expect = o.snap ? quoteBuy(o.snap, into) : amount0;
++  if (!(amount0 > 0)) { c.sent--; w.sent--; return 'done'; }
++  if (amount0 < expect * (1 - a.genes.slip)) { // the price ran past the tolerance: the buy fails on chain
+     payFailed(a, fees);
+     a.cooldown.set(t.mint, now() - 15 * 60e3 + 20e3); // don't chase it again for 20 s
+-    recordTrade(a, 'FAIL', t, 0, 0, `buy failed: price moved ${pc(expect / amount - 1)} > ${pc(a.genes.slip)} tolerance`, undefined, undefined, { fee: r4(fees.base + fees.pri) });
++    recordTrade(a, 'FAIL', t, 0, 0, `buy failed: price moved ${pc(expect / amount0 - 1)} > ${pc(a.genes.slip)} tolerance`, undefined, undefined, { fee: r4(fees.base + fees.pri) });
+     return 'done';
+   }
+-  const net = into * (1 - fee), px0 = o.snap?.price || t.price;
++  const amount = o.snap && o.snap.venue === t.venue ? fillCap(amount0, expect) : amount0; // what the fill model credits
++  const net = into * (1 - fee), px0 = o.snap?.price || t.price, pxL = t.price * amount0 / amount; // pxL: landing price as filled (= t.price in 'current')
+   a.accts ||= {}; const acct = a.accts[t.venue] ? 0 : CFG.ACCT_RENT; a.accts[t.venue] = 1; // pump.fun's volume tracker, once per program
+   c.accounts = (c.accounts || 0) + acct;
+   c.landed++; c.dex += into * fee; c.platform += plat; c.base += fees.base; c.pri += fees.pri; c.tip += fees.tip;
+-  c.impact += net - amount * t.price; c.drift += amount * (t.price - px0);
+-  w.landed++; w.txFees += fees.total; w.vol += size; w.drift += amount * (t.price - px0); w.buyNet += net;
++  c.impact += net - amount * pxL; c.drift += amount * (pxL - px0);
++  w.landed++; w.txFees += fees.total; w.vol += size; w.drift += amount * (pxL - px0); w.buyNet += net;
+   a.cash -= size + fees.total + rent + acct; a.fees += into * fee + plat + fees.total + acct;
+   a.positions.set(t.mint, { mint: t.mint, sym: t.sym, tokens: amount, solIn: size, netIn: net, txIn: fees.total, rent, failCost: 0, fails: 0, acct, openedAt: now(), peakRet: 0, minRet: 0, ret: 0, entryMcap: t.mcap, entryVenue: t.venue, ef: o.ef || entrySetup(a, t), slipIn: r4(1 - amount * px0 / net) });
+   a.tradesWindow++; a.cooldown.set(t.mint, now());
+@@ -1077,18 +1084,19 @@
+   if (!force && !lands(a)) { o.tries++; return 'wait'; }
+   c.sent++; w.sent++;
+   const fee = feeOf(t), netIn = p.netIn ?? p.solIn * (1 - fee);
+-  const gross = quoteSell(t, p.tokens, netIn), expect = o.snap ? quoteSell(o.snap, p.tokens, netIn) : gross;
++  const gross0 = quoteSell(t, p.tokens, netIn), expect = o.snap ? quoteSell(o.snap, p.tokens, netIn) : gross0; // gross0: SOL the landing reserves would pay
+   // An exit that keeps failing widens its own tolerance (x3 after one failure, x5 after two, up to 90%): being stuck in a falling coin costs more than a worse fill.
+   const sellTol = Math.min(0.9, a.genes.slip * (1 + 2 * (p.fails || 0)));
+-  if (!force && gross < expect * (1 - sellTol)) { // dumped past the tolerance: the sell fails, the position stays
++  if (!force && gross0 < expect * (1 - sellTol)) { // dumped past the tolerance: the sell fails, the position stays
+     const cost = payFailed(a, fees); p.failCost = (p.failCost || 0) + cost; p.fails = (p.fails || 0) + 1;
+-    recordTrade(a, 'FAIL', t, 0, 0, `sell failed (${o.reason}): price moved ${pc(gross / expect - 1)}, past ${pc(-sellTol)} tolerance`, undefined, undefined, { fee: r4(cost) });
++    recordTrade(a, 'FAIL', t, 0, 0, `sell failed (${o.reason}): price moved ${pc(gross0 / expect - 1)}, past ${pc(-sellTol)} tolerance`, undefined, undefined, { fee: r4(cost) });
+     return 'done'; // the exit rule fires again next tick with a fresh quote
+   }
++  const gross = o.snap && o.snap.venue === t.venue ? fillCap(gross0, expect) : gross0; // what the fill model credits
+   const plat = gross * CFG.PLATFORM_FEE, pre = gross / (1 - fee);
+-  const px0 = o.snap ? adjPx(o.snap, netIn) : adjPx(t, netIn), pxNow = adjPx(t, netIn);
++  const px0 = o.snap ? adjPx(o.snap, netIn) : adjPx(t, netIn), pxNow0 = adjPx(t, netIn), pxNow = pxNow0 * (gross0 > 0 ? gross / gross0 : 1); // pxNow: landing price as filled
+   c.landed++; c.dex += pre - gross; c.platform += plat; c.base += fees.base; c.pri += fees.pri; c.tip += fees.tip;
+-  c.impact += p.tokens * pxNow - pre; c.drift += p.tokens * (px0 - pxNow);
++  c.impact += p.tokens * pxNow0 - gross0 / (1 - fee); c.drift += p.tokens * (px0 - pxNow);
+   w.landed++; w.txFees += fees.total; w.vol += gross;
+   a.fees += pre - gross + plat + fees.total;
+   return closePosition(a, p, t, o.reason, gross - plat - fees.total + (p.rent || 0), fees.total, { fee: r4(fees.total), slip: r4(1 - pre / (p.tokens * px0)), wait: o.tries });
+--- a/README.md
++++ b/README.md
+@@ -38,6 +38,8 @@
+ | `CU_CURVE`, `CU_AMM` | 200000, 200000 | Compute-unit limit requested for a bonding-curve trade and a PumpSwap swap. The priority fee is charged on the limit |
+ | `LAND_MIN`, `LAND_MAX` | 0.4, 0.95 | Chance per tick that a transaction lands, for the cheapest and the most aggressive fee level |
+ | `ORDER_TTL` | 4 | Ticks a buy keeps trying to land before it is dropped |
++| `FILL_MODEL` | `conservative` | `current` fills at the reserves of the tick the order lands. `conservative` never fills better than the quote of the snapshot the agent decided on: a price move in the agent's favour before landing is not credited, an adverse move is paid in full. In a replay audit of two recordings the old model's favourable drift was worth roughly 2 to 4 points per round trip for the Final Stretch squad |
++| `FILL_SLIP` | 0 | `conservative` only: extra adverse slippage per side (0.005 = 0.5%) |
+ | `REVIEW_EVERY` | 4 | Closed trades between an agent's self-reviews |
+ | `LEARN_MIN_TRADES` | 8 | Closed trades an agent needs before it changes a setting; until then it only notes patterns |
+ | `LEARN_MEASURE` | 6 | Trades opened after a change that it is judged on before it is kept or undone |
+--- /dev/null
++++ b/tests/t20.js
+@@ -0,0 +1,53 @@
++// t20: fill model (CFG.FILL_MODEL). 'current' fills at the landing reserves; 'conservative' is never better than the quote of the decision snapshot,
++// pays adverse moves in full, takes FILL_SLIP off, draws no extra random numbers, and keeps the drift telemetry consistent.
++const ok = (c, m) => { if (!c) { console.log('FAIL', m); process.exitCode = 1; } else console.log('ok  ', m); };
++const realRandom = Math.random;
++ok(CFG.FILL_MODEL === 'conservative' || CFG.FILL_MODEL === 'current', 'FILL_MODEL is a known value: ' + CFG.FILL_MODEL);
++const K = 30 * 1.073e9;
++const mkTok = () => ({ mint: 'F1', sym: 'FILL', venue: 'curve', vSol: 40, vTok: K / 40, rTok: 600e6, rSol: 10, supply: 1e9, progress: 0.3, updatedAt: Date.now(), createdAt: Date.now() - 60e3, firstSeen: Date.now() - 60e3, hist: [], ath: 0, lastChange: Date.now(), q: 40, price: 0, mcap: 0 });
++const tok = mkTok();
++const setV = v => { tok.vSol = v; tok.vTok = K / v; tok.price = v / tok.vTok; tok.q = v; tok.updatedAt = Date.now(); tok.mcap = tok.price * 1e9; tok.ath = Math.max(tok.ath, tok.price); };
++tokens.set('F1', tok);
++const fresh = () => { const a = agents.find(x => x.name === 'NP-02'); a.cooldown.clear(); a.positions.clear(); a.pending = []; a.cash = 10; a.capital = 10; a.accts = {}; a.cost = emptyCost(); return a; };
++let draws = 0; Math.random = () => { draws++; return 0; }; // always lands
++// buy at a price that FELL between decision and landing (favourable), a flat price, and one that ROSE (adverse, inside tolerance)
++const buy = (model, slip, vDecide, vLand) => {
++  CFG.FILL_MODEL = model; CFG.FILL_SLIP = slip; const a = fresh(); setV(vDecide); const snap = snapOf(tok); setV(vLand);
++  draws = 0; const r = tryBuy(a, { side: 'BUY', mint: 'F1', reason: 't', snap, tries: 0 }); const p = a.positions.get('F1');
++  return { a, p, r, snap, draws, into: p ? p.solIn : 0, drift: a.cost.drift };
++};
++const down = buy('current', 0, 40, 38), downC = buy('conservative', 0, 40, 38);
++const expectDown = quoteBuy(downC.snap, downC.p.solIn * (1 - CFG.PLATFORM_FEE));
++ok(down.p.tokens > downC.p.tokens, `current credits the favourable move (${down.p.tokens.toExponential(4)} tokens), conservative does not (${downC.p.tokens.toExponential(4)})`);
++ok(Math.abs(downC.p.tokens / expectDown - 1) < 1e-9, 'conservative buy after a price fall = exactly the decision-snapshot quote');
++const up = buy('current', 0, 40, 42), upC = buy('conservative', 0, 40, 42);
++ok(Math.abs(up.p.tokens / upC.p.tokens - 1) < 1e-12, 'an adverse move is paid in full in both models (identical tokens)');
++const flatC = buy('conservative', 0, 40, 40), flat = buy('current', 0, 40, 40);
++ok(Math.abs(flatC.p.tokens / flat.p.tokens - 1) < 1e-12, 'unchanged market: conservative = current');
++const sl = buy('conservative', 0.01, 40, 40);
++ok(Math.abs(sl.p.tokens / flat.p.tokens - 0.99) < 1e-9, 'FILL_SLIP 1% takes 1% of the tokens');
++ok(down.draws === downC.draws && up.draws === upC.draws, `no extra random draws (current ${down.draws}, conservative ${downC.draws})`);
++const dd = downC.drift, du = upC.drift;
++// 'effective' price = tokens-weighted average vs the snapshot's spot price, so a second-order residue (impact differs at the other price) remains; the favourable credit itself must be gone
++ok(dd > -0.003 * downC.into && du > 0, `drift telemetry in conservative mode shows no favourable credit (fall ${dd.toExponential(2)}, rise ${du.toExponential(2)} SOL on ${downC.into.toFixed(2)} SOL); current shows ${down.drift.toFixed(6)}`);
++ok(down.drift < -1e-6, 'current mode still reports the favourable drift as before');
++// slippage-failure rule is unchanged by the model: tolerance is judged on the landing quote
++CFG.FILL_MODEL = 'conservative'; CFG.FILL_SLIP = 0; { const a = fresh(); setV(40); const snap = snapOf(tok); setV(60); const r = tryBuy(a, { side: 'BUY', mint: 'F1', reason: 't', snap, tries: 0 }); ok(r === 'done' && a.cost.failedN === 1 && !a.positions.has('F1'), 'a buy past the slippage tolerance still fails on chain in conservative mode'); }
++// sells: price ROSE between decision and landing (favourable) / fell (adverse)
++const sell = (model, slip, vOpen, vDecide, vLand) => {
++  CFG.FILL_MODEL = 'current'; CFG.FILL_SLIP = 0; const a = fresh(); setV(vOpen); tryBuy(a, { side: 'BUY', mint: 'F1', reason: 't', snap: snapOf(tok), tries: 0 });
++  const p = a.positions.get('F1'); setV(vDecide); const snap = snapOf(tok); setV(vLand); CFG.FILL_MODEL = model; CFG.FILL_SLIP = slip;
++  a.cost = emptyCost(); const cash0 = a.cash; const r = trySell(a, { side: 'SELL', mint: 'F1', reason: 'take-profit', snap, tries: 0 }); const last = trades[trades.length - 1];
++  return { a, r, last, got: a.cash - cash0, snap, p, drift: a.cost.drift };
++};
++const sUp = sell('current', 0, 40, 44, 46), sUpC = sell('conservative', 0, 40, 44, 46);
++const wantSell = quoteSell(sUpC.snap, sUpC.p.tokens, sUpC.p.netIn);
++ok(sUp.got > sUpC.got + 1e-9, `sell after a price rise: current credits it (${sUp.got.toFixed(5)} SOL), conservative does not (${sUpC.got.toFixed(5)})`);
++ok(Math.abs(sUpC.got - (wantSell - txFees(sUpC.a, 'curve').total + (sUpC.p.rent || 0))) < 1e-9, 'conservative sell proceeds = decision-snapshot quote - fees + rent refund');
++const sDn = sell('current', 0, 40, 44, 43), sDnC = sell('conservative', 0, 40, 44, 43);
++ok(Math.abs(sDn.got - sDnC.got) < 1e-12, 'sell after a price fall (inside tolerance): identical in both models');
++ok(sUpC.drift > -0.003 * sUpC.got && sDnC.drift > 0 && sUp.drift < -1e-6, `sell drift telemetry in conservative mode is never favourable (rise ${sUpC.drift.toExponential(2)}, fall ${sDnC.drift.toExponential(2)}); current shows ${sUp.drift.toFixed(6)} after the rise`);
++// no snapshot (e.g. after a migration the snapshot is dropped): nothing to cap against, falls back to the landing quote
++{ CFG.FILL_MODEL = 'current'; const a = fresh(); setV(40); tryBuy(a, { side: 'BUY', mint: 'F1', reason: 't', snap: snapOf(tok), tries: 0 }); setV(44); const c0 = a.cash; trySell(a, { side: 'SELL', mint: 'F1', reason: 'x', snap: null, tries: 0 }); const g1 = a.cash - c0;
++  CFG.FILL_MODEL = 'conservative'; const b = fresh(); setV(40); tryBuy(b, { side: 'BUY', mint: 'F1', reason: 't', snap: snapOf(tok), tries: 0 }); setV(44); const c1 = b.cash; trySell(b, { side: 'SELL', mint: 'F1', reason: 'x', snap: null, tries: 0 }); ok(Math.abs(b.cash - c1 - g1) < 1e-12, 'order without a snapshot fills at the landing quote in both models'); }
++Math.random = realRandom; CFG.FILL_MODEL = 'conservative'; CFG.FILL_SLIP = 0;

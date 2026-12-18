@@ -1,5 +1,7 @@
 # J.A.R.V.I.S. memecoin arena
 
+Engine version `2026-12-17 focus-fs` (shown in the dashboard's status line and in `cfg.VERSION` of the page state).
+
 Evolutionary **paper** trading of Solana memecoins. No wallet, no keys, no real orders.
 
 ## Run it
@@ -38,11 +40,22 @@ Useful settings (environment variables for Node, address-bar parameters for the 
 | `CU_CURVE`, `CU_AMM` | 200000, 200000 | Compute-unit limit requested for a bonding-curve trade and a PumpSwap swap. The priority fee is charged on the limit |
 | `LAND_MIN`, `LAND_MAX` | 0.4, 0.95 | Chance per tick that a transaction lands, for the cheapest and the most aggressive fee level |
 | `ORDER_TTL` | 4 | Ticks a buy keeps trying to land before it is dropped |
+| `FILL_MODEL` | `conservative` | `current` fills at the reserves of the tick the order lands. `conservative` never fills better than the quote of the snapshot the agent decided on: a price move in the agent's favour before landing is not credited, an adverse move is paid in full. In a replay audit of two recordings the old model's favourable drift was worth roughly 2 to 4 points per round trip for the Final Stretch squad |
+| `FILL_SLIP` | 0 | `conservative` only: extra adverse slippage per side (0.005 = 0.5%) |
 | `REVIEW_EVERY` | 4 | Closed trades between an agent's self-reviews |
 | `LEARN_MIN_TRADES` | 8 | Closed trades an agent needs before it changes a setting; until then it only notes patterns |
 | `LEARN_MEASURE` | 6 | Trades opened after a change that it is judged on before it is kept or undone |
 | `LEARN_WINDOW` | 20 | Trades a review looks back over |
 | `WATCH_S` | 120 | Seconds a token is followed after an exit |
+| `SLOTS_FINAL`, `SLOTS_NEW`, `SLOTS_MIGRATED` | 15, 4, 4 | Untested (tier 0) seats each squad keeps full. See *Focus on Final Stretch* |
+| `SQUAD_MAX_FINAL`, `SQUAD_MAX_NEW`, `SQUAD_MAX_MIGRATED` | 60, 12, 12 | Most living agents per squad on all tiers together (each holds `START_SOL`, so this caps the capital a squad can have) |
+| `UNTESTED_TARGET` | unset | Legacy single number: every squad gets this many untested seats and the per-squad caps are lifted (`SQUAD_MAX`, default 60, then applies to all) |
+| `MIN_TRADES_TO_JUDGE` | 15 | First exam (tier 0 to 1): closed trades needed. See *Exam thresholds* |
+| `TIER2_TRADES` | 60 | Second exam (tier 1 to 2): closed trades at tier 1 needed |
+| `EXAM1_WITHOUT_BEST`, `EXAM2_WITHOUT_BEST` | 1, 1 | `0` drops the "still ahead without the best trade" test from that exam |
+| `EXAM2_MIN_T` | 1.0 | Second exam: t-statistic of per-trade returns (net of costs) needed. `-Infinity` switches the test off |
+| `EARLY_KILL_DD` | 0.25 | Tiers 0 and 1: shut down when equity is this share below capital (`0` = off) |
+| `EARLY_KILL_T`, `EARLY_KILL_MIN_TRADES` | -1.5, 30 | Tiers 0 and 1: shut down when, after this many trades at the tier, the t-statistic is at or below this |
 
 In the browser page, add any of these to the address as a query, e.g. `...JARVIS-arena-live.html?learn_min_trades=30`.
 
@@ -56,7 +69,7 @@ automatically); Tatum's public gateway allows only 5 calls a minute, too few for
 
 **Squads.** New Pairs trade fresh pump.fun launches on the bonding curve. Final Stretch trade curves that are close to graduating. Migrated trade tokens that just moved to PumpSwap.
 
-**The ladder (11 Dec 2026).** Every squad always holds 15 untested agents (tier 0). After 3 closed trades an agent takes the first exam: ahead of its capital moves it up to tier 1, anything else shuts it down. After 12 closed trades at tier 1 it takes the second exam: ahead of its capital and still ahead without its best trade makes tier 2, anything else shuts it down. An agent whose exam is due opens no new trades, closes what it holds, then sits the exam. **Every promotion is a fresh start**: the profit is banked, the account goes back to 10 SOL, and the trade count, best trade, peak and drawdown restart, so each exam and the 40% kill line judge only what the agent does at its current tier (genome, journal and lessons stay). Banked profit counts in the career and arena totals. Tier 2 is the top *paper* tier; the tier table (`examNeed`) is built so a future live tier could sit above it, but nothing here trades real money. Every promotion and every shutdown before the first exam is followed by a newcomer in the same squad, so the bottom rung stays full (up to 60 living agents per squad). An agent that is ahead of its capital is never cut for rank, a drawdown penalty or idleness. Losing 40% of the fresh account ends an agent at once. Position size shrinks as an agent nears that line or gives back its peak, and growing size needs 20 trades and a t-statistic of 2. Newcomers are told the ladder rules and how their squad-mates died.
+**The ladder (11 Dec 2026, thresholds changed 17 Dec 2026).** Every squad keeps its own number of untested agents (tier 0): 15 in Final Stretch, 4 each in New Pairs and Migrated (see *Focus on Final Stretch*). After 15 closed trades an agent takes the first exam: ahead of its capital and still ahead without its best trade moves it up to tier 1, anything else shuts it down. After 60 closed trades at tier 1 it takes the second exam: ahead of its capital, still ahead without its best trade and a t-statistic of at least 1.0 makes tier 2, anything else shuts it down (see *Exam thresholds*). An agent whose exam is due opens no new trades, closes what it holds, then sits the exam. **Every promotion is a fresh start**: the profit is banked, the account goes back to 10 SOL, and the trade count, best trade, peak and drawdown restart, so each exam and the 40% kill line judge only what the agent does at its current tier (genome, journal and lessons stay). Banked profit counts in the career and arena totals, but it comes from a small exam sample and is mostly luck: the dashboard shows it separately from what the agent *earned at this tier*. Tier 2 is the top *paper* tier; the tier table (`examNeed`) is built so a future live tier could sit above it, but nothing here trades real money. Every promotion and every shutdown before the first exam is followed by a newcomer in the same squad until the squad is back at its slot count (and under its cap). An agent that is ahead of its capital is never cut for rank, a drawdown penalty or idleness. Losing 40% of the fresh account ends an agent at once; before tier 2 the earlier lines in *Exam thresholds* apply. Position size shrinks as an agent nears that line or gives back its peak, and growing size needs 20 trades and a t-statistic of 2. Newcomers are told the ladder rules and how their squad-mates died.
 
 **Genome.** Each agent has its own entry filters (token age, market-cap window, bonding progress, momentum window and threshold, SOL inflow, distance from the high) and exits (take profit, stop loss, trailing stop, max hold, Final Stretch's sell-before-graduation level), plus position size and max open positions.
 
@@ -135,6 +148,37 @@ automatically); Tatum's public gateway allows only 5 calls a minute, too few for
 - Polling sees only one state per tick, so moves inside a tick are invisible.
 - Paper results overstate what a live bot would earn.
 
+## Focus on Final Stretch
+
+Why: in a 152-hour live run the retired agents closed 81,229 trades and lost 4,254 SOL. New Pairs lost 0.106 SOL per trade (26% win rate, 56% of all losses), Migrated 0.087, Final Stretch 0.021. The ten Final Stretch veterans made about 5,100 trades after promotion and averaged -0.4% per trade; their displayed profit was banked from their first 5 to 17 exam trades. The arena therefore spends its untested seats where the loss per trade was smallest.
+
+- **Slots per squad.** `CFG.SLOTS = { FINAL: 15, NEW: 4, MIGRATED: 4 }` (environment or address bar: `SLOTS_FINAL`, `SLOTS_NEW`, `SLOTS_MIGRATED`). Each tick the engine counts a squad's living tier-0 agents; while there are fewer than its slots, it adds a newcomer (the ladder rule "replace the missing agent": a death before the first exam and a promotion both leave a seat to refill).
+- **Cap on capital.** `CFG.SQUAD_CAP = { FINAL: 60, NEW: 12, MIGRATED: 12 }` is the most living agents a squad may hold on all tiers together (`SQUAD_MAX_FINAL`, `SQUAD_MAX_NEW`, `SQUAD_MAX_MIGRATED`); every agent has `START_SOL` (10 SOL), so that is also a cap on the capital allocated to the squad (champion top-ups are on top). New Pairs and Migrated agents at tier 1 and 2 keep their seats, but a squad never refills past its cap, so New Pairs and Migrated can never hold more than 4 untested seats plus whatever tier-1 and tier-2 agents they already have, up to 12 agents.
+- **Older saves.** A save with more New Pairs or Migrated agents than the new slots loads whole: nothing is removed. Extra agents are simply not replaced when they die until the squad is under its slot count (and under its cap) again.
+- **Legacy mode.** Setting `UNTESTED_TARGET=n` gives every squad `n` slots and applies `SQUAD_MAX` to all squads, as before 17 Dec 2026.
+- The slots are about where the arena looks, not about safety: every other rule (kill lines, the live gate, shadow-only live tier) is the same for all squads.
+
+## Exam thresholds
+
+Why: the per-trade standard deviation is about 36%, so exams of 3 and 12 trades promoted losers about as often as winners.
+
+| Step | Trades | Pass condition |
+|---|---|---|
+| Tier 0 to 1 | at least 15 closed trades (`MIN_TRADES_TO_JUDGE`, was 3) | realized P&L > 0 and equity above capital, and realized P&L minus the single best trade > 0 |
+| Tier 1 to 2 | at least 60 closed trades at tier 1 (`TIER2_TRADES`, was 12) | the same, and the t-statistic of the per-trade returns (profit and loss divided by the SOL put in, so every fee, tip, rent and slippage cost is already in it) >= 1.0 (`EXAM2_MIN_T`) |
+
+Failing an exam still shuts the agent down, with the cause on the graveyard row (for example `failed the 15-trade exam: ahead only because of its best trade (...)` or `failed the 60-trade exam: t-statistic 0.70 below 1 (...)`).
+
+**Early kill (tiers 0 and 1 only).** So that a clearly losing agent is not carried to its exam:
+- equity 25% or more below capital (`EARLY_KILL_DD`, checked every tick), or
+- after 30 closed trades at the tier (`EARLY_KILL_MIN_TRADES`), a t-statistic of -1.5 or lower (`EARLY_KILL_T`).
+
+The existing rules stay: losing 40% of capital (`KILL_DRAWDOWN`) shuts an agent down at once at every tier, and tier 2 keeps its rank cut and the live gate (30 trades at tier 2, realized > 0, robust score > 0, t >= 1.28 over the last 60 trades or fewer).
+
+**Old saves.** An agent that was waiting for an old exam (3 or 12 trades) is simply not due any more and keeps trading toward 15 or 60. An agent that already has more trades than the new threshold is judged at the next flat moment. The t-statistic comes from running sums kept per agent since its promotion; a save without them rebuilds the sums from the agent's book of the last 60 trades when it covers all trades at the tier, and otherwise uses the book alone, like the live gate.
+
+**What the dashboard shows.** For every agent and every tier panel: *earned at this tier* (equity minus capital since promotion, with the number of trades since promotion) as the headline, and *banked from earlier exams* in smaller text. The Overview carries the note "Profit banked at promotion comes from a small exam sample and is mostly luck; judge agents by earned at this tier over 100+ trades." and a table of retired agents per squad (agents, trades, win rate, P&L, P&L per trade; the label says "all agents ever").
+
 ## Live tier (tier 3): shadow mode only
 
 The live tier is a separate section with its own agents, ledger, balance, trade tape and graveyard. Nothing in it is added to the paper totals, and paper money is never called "live".
@@ -155,7 +199,7 @@ Recording the live market lets the real engine code (entries, fills, fees, self-
 - **Replay:** `node replay.mjs mirror|determinism|fixed|evolve rec/run.ndjson.gz`. `mirror` reproduces the live run exactly, `fixed` runs a population without evolution, `evolve` runs the full engine.
 - **Check fidelity:** `node fidelity.mjs rec/run.ndjson.gz` (mirror exactness, determinism, spread from landing randomness).
 - **Research:** `node research.mjs --rec rec/run.ndjson.gz --stage all` (train on the first two thirds, test on the last third, with a trial ledger). `lab.mjs` is the worker pool it uses.
-- **Tests:** `sh tests/run-all.sh` runs t1 to t5.
+- **Tests:** `sh tests/run-all.sh` runs t1 to t5. `sh tests/run-tests.sh ./arena.mjs ./tests` runs t1 to t20 (t20 covers the squad slots, exam thresholds, early kill, old-save loading and the display fields). Soak: `SOAK_OUT=/tmp/x.json node soak.mjs 24`.
 
 ## Where the bots' data is kept (and how to back it up)
 

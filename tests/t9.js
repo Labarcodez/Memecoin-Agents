@@ -3,6 +3,7 @@ const ok = (c, m) => { if (!c) { console.log('FAIL', m); process.exitCode = 1; }
 const live = sq => agents.filter(a => a.alive && a.squad === sq);
 const unt = sq => live(sq).filter(untested);
 CFG.UNTESTED_TARGET = 15; CFG.SQUAD_MAX = 60; CFG.MIN_TRADES_TO_JUDGE = 3; CFG.TIER2_TRADES = 12;
+CFG.MIN_TRADES_TO_JUDGE = 3; CFG.TIER2_TRADES = 12; CFG.EXAM1_WITHOUT_BEST = false; CFG.EXAM2_MIN_T = -Infinity; CFG.EARLY_KILL_DD = 0; CFG.EARLY_KILL_MIN_TRADES = 0; // pins the ladder as it was before 17 Dec 2026 (3 / 12 trades, no t-test, no early kill): this file tests mechanics, t20 tests the new thresholds
 const mkA = (squad, pnls, eqExtra = 0) => {
   const x = newAgent(squad, randomGenes(squad), [], 1, 'Random');
   x.closed = pnls.length; x.realized = pnls.reduce((s, v) => s + v, 0); x.eq = x.capital + x.realized + eqExtra; x.cash = x.eq; x.maxDD = 0; x.peakEq = Math.max(x.eq, x.capital);
